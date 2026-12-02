@@ -88,7 +88,7 @@ MAX_WORDS_PER_LINE = 4
 
 PROGRESS_MODE = os.environ.get("PROGRESS_MODE", "shared").strip().lower()
 BG_MODE = os.environ.get("BG_MODE", "black").strip().lower()
-LINES_PER_CARD = min(2, max(1, int(os.environ.get("LINES_PER_CARD", "2") or 2)))
+LINES_PER_CARD = 1  # سطر واحد فقط؛ عند اكتماله يختفي ويبدأ السطر التالي
 HIGHLIGHT = os.environ.get("HIGHLIGHT", "0").strip() == "1"
 SYNC_LEAD = float(os.environ.get("SYNC_LEAD_MS", "0") or 0) / 1000.0   # الكلمة تبدأ تظهر قبل نطقها بالمدة دي
 STRICT_SYNC = os.environ.get("STRICT_SYNC", "1").strip() != "0"           # 1 = ارفض أي مقطع توقيت كلماته تقديري
@@ -690,10 +690,6 @@ def make_renderer(font_path, ui_path, size, pages, header_text, reciter_name, fu
     def render(state, sec):
         img = base.copy()
         pi, k, lvl = state
-        if k == 1 and pi > 0 and lvl < FADE_FRAMES:           # الصفحة القديمة بتختفي تدريجياً
-            a = 1 - lvl / FADE_FRAMES
-            for u, (x, y, w) in zip(flats[pi - 1], layouts[pi - 1]):
-                draw_word(img, u, x, y, w, qfont, size, WHITE, a)
         for i, (u, (x, y, w)) in enumerate(list(zip(flats[pi], layouts[pi]))[:k]):
             color = GOLD if (HIGHLIGHT and i == k - 1) else WHITE
             a = lvl / FADE_FRAMES if (i == k - 1 and lvl < FADE_FRAMES) else 1.0
