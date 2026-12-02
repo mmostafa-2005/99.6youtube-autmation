@@ -4,7 +4,7 @@
 Quran short-video generator (v2.2: ظهور كلمة بكلمة + شكل مشغّل صوت)
 
 المتطلبات على GitHub Actions:
-    sudo apt-get install -y ffmpeg fonts-hosny-amiri libraqm0 libfribidi0 libharfbuzz0b
+    sudo apt-get install -y ffmpeg fonts-hosny-amiri fonts-noto-core libraqm0 libfribidi0 libharfbuzz0b
     pip install requests pillow
 
 متغيرات بيئة اختيارية:
@@ -14,7 +14,7 @@ Quran short-video generator (v2.2: ظهور كلمة بكلمة + شكل مشغ�
     FONT_PATH       مسار خط بديل
     PROGRESS_MODE   shared (الافتراضي) | per_reciter
     CHECK_RECITERS  لو = 1: يفحص كل القراء المعرّفين ويطبع النتيجة فقط
-    BG_MODE         video (الافتراضي: فيديو طبيعة من Pixabay) | black (خلفية سوداء)
+    BG_MODE         black (الافتراضي: خلفية سوداء) | video (فيديو طبيعة من Pixabay)
     LINES_PER_CARD  عدد الأسطر في الكارت: 1 أو 2 (الافتراضي 2) - كل سطر 4 كلمات بالكتير
     HIGHLIGHT       لو = 1: الكلمة اللي بتتقال دلوقتي تظهر بلون ذهبي (الافتراضي 0)
     YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET / YOUTUBE_REFRESH_TOKEN   (Secrets) للنشر على يوتيوب
@@ -87,7 +87,7 @@ MIN_CLIP_SEC, MAX_CLIP_SEC = 25.0, 65.0
 MAX_WORDS_PER_LINE = 4
 
 PROGRESS_MODE = os.environ.get("PROGRESS_MODE", "shared").strip().lower()
-BG_MODE = os.environ.get("BG_MODE", "video").strip().lower()
+BG_MODE = os.environ.get("BG_MODE", "black").strip().lower()
 LINES_PER_CARD = min(2, max(1, int(os.environ.get("LINES_PER_CARD", "2") or 2)))
 HIGHLIGHT = os.environ.get("HIGHLIGHT", "0").strip() == "1"
 SYNC_LEAD = float(os.environ.get("SYNC_LEAD_MS", "100") or 0) / 1000.0   # الكلمة تبدأ تظهر قبل نطقها بالمدة دي
@@ -138,10 +138,12 @@ HTTP = make_session()
 def find_font():
     candidates = [
         os.environ.get("FONT_PATH"),
-        "/usr/share/fonts/opentype/fonts-hosny-amiri/AmiriQuran.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
         "/usr/share/fonts/truetype/fonts-hosny-amiri/AmiriQuran.ttf",
+        "/usr/share/fonts/opentype/fonts-hosny-amiri/AmiriQuran.ttf",
     ]
-    for pattern in ("/usr/share/fonts/**/AmiriQuran*.ttf", "/usr/share/fonts/**/Amiri*.ttf"):
+    for pattern in ("/usr/share/fonts/**/NotoNaskhArabic-Regular.ttf",
+                    "/usr/share/fonts/**/AmiriQuran*.ttf", "/usr/share/fonts/**/Amiri*.ttf"):
         candidates += glob.glob(pattern, recursive=True)
     for c in candidates:
         if c and os.path.exists(c):
@@ -150,8 +152,9 @@ def find_font():
 
 
 def find_ui_font():
-    """خط واجهة المشغّل (Amiri Bold لو موجود، وإلا خط المصحف)."""
-    for name in ("Amiri-Bold.ttf", "Amiri-Regular.ttf"):
+    """خط عربي واضح لواجهة الفيديو، مع الرجوع لخط المصحف عند الحاجة."""
+    for name in ("NotoNaskhArabic-Bold.ttf", "NotoNaskhArabic-Regular.ttf",
+                 "Amiri-Bold.ttf", "Amiri-Regular.ttf"):
         hits = glob.glob(f"/usr/share/fonts/**/{name}", recursive=True)
         if hits:
             return hits[0]
@@ -640,9 +643,9 @@ def make_renderer(font_path, ui_path, size, pages, header_text, reciter_name, fu
     base = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(base)
 
-    # السورة + نطاق الآيات / اسم القارئ (يمين فوق)
+    # تم حذف اسم السورة ونطاق الآيات من أعلى الفيديو حسب التصميم الجديد.
+    # اسم القارئ يظل ظاهرًا كما كان.
     xr = W - 60
-    ar_text(d, (xr, 250), header_text, fit_ui(ui_path, header_text, 46, xr - 60), WHITE)
     ar_text(d, (xr, 340), reciter_name, fit_ui(ui_path, reciter_name, 62, xr - 60), WHITE)
 
     # تخطيط كلمات كل صفحة (يمين → يسار، كل كلمة بمكان ثابت)
@@ -929,6 +932,17 @@ def telegram_copy(clip):
     return out
 
 
+BLACK_SCREEN_HASHTAGS = "#BlackScreen #شاشة_سوداء"
+
+
+def make_video_title(title, limit=100):
+    """إضافة هاشتاجات الشاشة السوداء مع الالتزام بحد عنوان يوتيوب."""
+    suffix = f" {BLACK_SCREEN_HASHTAGS}"
+    base = (title or "").strip()
+    available = max(0, limit - len(suffix))
+    return f"{base[:available].rstrip()}{suffix}"
+
+
 def send_to_telegram(clip, extra=""):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         print("[!] بيانات Telegram غير مكتملة، تم التخطي.")
@@ -938,7 +952,7 @@ def send_to_telegram(clip, extra=""):
         if os.path.getsize(path) > 50 * 1024 * 1024:
             print("[!] الفيديو أكبر من 50MB (حد تليجرام للبوتات)، تم التخطي.")
             return False
-        caption = (clip["title"] + (f"\n{extra}" if extra else ""))[:1024]
+        caption = (make_video_title(clip["title"]) + (f"\n{extra}" if extra else ""))[:1024]
         with open(path, "rb") as f:
             res = requests.post(
                 f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendVideo",
@@ -988,11 +1002,12 @@ def upload_to_youtube(clip, attempts=3):
     """ينشر الفيديو على يوتيوب (Shorts) ويرجّع الرابط."""
     path = clip["path"]
     size = os.path.getsize(path)
+    video_title = make_video_title(clip["title"])
     meta = {
         "snippet": {
-            "title": clip["title"][:100],
-            "description": (clip["title"] + "\n\n#قرآن #القرآن_الكريم #shorts")[:4900],
-            "tags": ["قرآن", "القرآن الكريم", "تلاوة", "shorts", clip.get("reciter", "")],
+            "title": video_title,
+            "description": (video_title + "\n\n#BlackScreenQuran #قرآن #القرآن_الكريم #shorts")[:4900],
+            "tags": ["BlackScreen", "شاشة سوداء", "BlackScreenQuran", "قرآن", "القرآن الكريم", "تلاوة", "shorts", clip.get("reciter", "")],
             "categoryId": "22",
             "defaultLanguage": "ar",
         },
