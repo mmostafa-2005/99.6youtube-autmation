@@ -138,6 +138,7 @@ HTTP = make_session()
 def find_font():
     candidates = [
         os.environ.get("FONT_PATH"),
+        os.path.expanduser("~/.local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf"),
         "/usr/local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf",
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
         "/usr/share/fonts/truetype/fonts-hosny-amiri/AmiriQuran.ttf",
