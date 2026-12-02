@@ -74,7 +74,8 @@ jobs:
       - name: Install KFGQPC Uthmanic HAFS Quran Font
         run: |
           set -euo pipefail
-          mkdir -p /usr/local/share/fonts
+          FONT_DIR="$HOME/.local/share/fonts"
+          mkdir -p "$FONT_DIR"
           curl -fL --retry 3 \
             "https://raw.githubusercontent.com/mustafa0x/qpc-fonts/f93bf5f3/various-woff2/UthmanicHafs1%20Ver09.woff2" \
             -o /tmp/KFGQPC-Uthmanic-HAFS.woff2
@@ -82,16 +83,17 @@ jobs:
           from fontTools.ttLib import TTFont
           font = TTFont('/tmp/KFGQPC-Uthmanic-HAFS.woff2')
           font.flavor = None
-          font.save('/usr/local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf')
+          import os
+          font.save(os.path.expanduser('~/.local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf'))
           print('KFGQPC font converted to TTF')
           PY
-          fc-cache -f
+          fc-cache -f "$HOME/.local/share/fonts"
 
       - name: Verify RAQM, FFmpeg and KFGQPC font
         run: |
-          python3 -c "from PIL import features, ImageFont; assert features.check('raqm'), 'RAQM مش شغال'; ImageFont.truetype('/usr/local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf', 64); print('RAQM + KFGQPC OK')"
+          python3 -c "from PIL import features, ImageFont; assert features.check('raqm'), 'RAQM مش شغال'; ImageFont.truetype(__import__('os').path.expanduser('~/.local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf'), 64); print('RAQM + KFGQPC OK')"
           ffmpeg -version | head -1
-          test -s /usr/local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf
+          test -s "$HOME/.local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf"
 
       - name: Run Clip Generator & Publish
         env:
@@ -109,7 +111,7 @@ jobs:
           PROGRESS_MODE: ${{ vars.PROGRESS_MODE || 'shared' }}
           CHECK_RECITERS: ${{ inputs.check_reciters && '1' || '0' }}
           BG_MODE: 'black'
-          FONT_PATH: '/usr/local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf'
+          FONT_PATH: '/home/runner/.local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf'
           SYNC_LEAD_MS: '0'
           LINES_PER_CARD: ${{ vars.LINES_PER_CARD || '2' }}
           HIGHLIGHT: ${{ vars.HIGHLIGHT || '0' }}
