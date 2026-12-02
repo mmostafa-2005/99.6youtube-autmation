@@ -64,7 +64,7 @@ jobs:
       - name: Install System Dependencies (FFmpeg, RAQM, Fonts)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libraqm0 libraqm-dev libfribidi0 libfribidi-dev libharfbuzz0b fonts-hosny-amiri
+          sudo apt-get install -y ffmpeg libraqm0 libraqm-dev libfribidi0 libfribidi-dev libharfbuzz0b fonts-hosny-amiri fonts-noto-core
 
       - name: Install Python Packages
         run: |
@@ -75,7 +75,7 @@ jobs:
         run: |
           python3 -c "from PIL import features; assert features.check('raqm'), 'RAQM مش شغال'; print('RAQM OK')"
           ffmpeg -version | head -1
-          fc-list | grep -i "Amiri" || (echo "خط Amiri مش موجود" && exit 1)
+          fc-list | grep -i "Noto Naskh Arabic" || (echo "خط Noto Naskh Arabic مش موجود" && exit 1)
 
       - name: Run Clip Generator & Publish
         env:
@@ -92,7 +92,7 @@ jobs:
           # shared = يكمل بعد آخر مقطع في الداتا بيز (أي قارئ) | per_reciter = تقدم مستقل لكل قارئ
           PROGRESS_MODE: ${{ vars.PROGRESS_MODE || 'shared' }}
           CHECK_RECITERS: ${{ inputs.check_reciters && '1' || '0' }}
-          BG_MODE: ${{ vars.BG_MODE || 'video' }}
+          BG_MODE: 'black'
           LINES_PER_CARD: ${{ vars.LINES_PER_CARD || '2' }}
           HIGHLIGHT: ${{ vars.HIGHLIGHT || '0' }}
         run: |
