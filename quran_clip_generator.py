@@ -483,7 +483,12 @@ def plan_chunks(words, max_w=MAX_WORDS_PER_LINE):
 
 
 def _segment_starts(ayah_ts, n):
-    """يرجّع ({موضع الكلمة: وقت بدايتها}, "") أو (None, سبب الرفض). مفيش تخمين هنا."""
+    """يرجّع ({موضع الكلمة: وقت بدايتها}, "") أو (None, سبب الرفض).
+
+    Quran.com يعيد المقاطع بترتيب النطق، وقد تتكرر الكلمة عند إعادة التلاوة.
+    لذلك نحتفظ بآخر ظهور لكل موضع كلمة، ثم نتحقق من الترتيب النهائي حسب
+    مواضع الكلمات. هذا لا ينشئ توقيتات تقديرية ولا يتجاوز فحوص STRICT_SYNC.
+    """
     raw = ayah_ts.get("segments")
     if not raw:
         return None, "الـ API ما رجّعش segments للآية دي"
@@ -497,7 +502,9 @@ def _segment_starts(ayah_ts, n):
                 pos, f = int(sg[0]), float(sg[1])
             else:
                 continue
-            pos_start.setdefault(pos, f / 1000.0)
+            # المقاطع مرتبة زمنيًا لا رقميًا؛ التكرار له توقيت أحدث.
+            # استبدال القيمة يختار آخر نطق للكلمة بدل أول نطق.
+            pos_start[pos] = f / 1000.0
     except (ValueError, TypeError):
         return None, "شكل segments غير متوقع"
     if not pos_start:
@@ -516,7 +523,7 @@ def _segment_starts(ayah_ts, n):
     prev = -1.0
     for k in ks:
         if vals[k] < prev - 0.3:
-            return None, "ترتيب توقيتات الكلمات غير منطقي"
+            return None, "ترتيب توقيتات الكلمات غير منطقي بعد اختيار آخر تكرار"
         prev = max(prev, vals[k])
     return vals, ""
 
