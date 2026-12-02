@@ -113,7 +113,7 @@ jobs:
           BG_MODE: 'black'
           FONT_PATH: '/home/runner/.local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf'
           SYNC_LEAD_MS: '0'
-          LINES_PER_CARD: ${{ vars.LINES_PER_CARD || '2' }}
+          LINES_PER_CARD: '1'
           HIGHLIGHT: ${{ vars.HIGHLIGHT || '0' }}
         run: |
           python3 quran_clip_generator.py
