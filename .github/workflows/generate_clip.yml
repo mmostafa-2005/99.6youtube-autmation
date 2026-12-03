@@ -43,12 +43,11 @@ on:
           - unlisted
           - private
       check_reciters:
-        description: 'فحص القراء فقط (من غير إنتاج أو نشر فيديو)'
+        description: 'فحص توقيت الكلمات للآية 256 فقط (من غير إنتاج أو نشر)'
         required: false
         default: false
         type: boolean
 
-# ما يشتغلش تشغيلين مع بعض (عشان ما يحصلش تعارض على quran_clips.db)
 concurrency:
   group: quran-clip
   cancel-in-progress: false
@@ -58,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
-      contents: write # لتحديث قاعدة البيانات
+      contents: write
 
     steps:
       - name: Checkout Repository
@@ -69,49 +68,66 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install System Dependencies (FFmpeg, RAQM, Fonts)
+      - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libraqm0 libraqm-dev libfribidi0 libfribidi-dev libharfbuzz0b fonts-hosny-amiri
-          # خط Scheherazade New (للآيات): من apt، ولو مش متاح بنحمّله من Google Fonts
-          sudo apt-get install -y fonts-sil-scheherazade || echo "fonts-sil-scheherazade مش متاح في apt"
-          if ! fc-list | grep -qi "scheherazade"; then
-            mkdir -p fonts
-            curl -fsSL -o fonts/ScheherazadeNew-Bold.ttf \
-              https://github.com/google/fonts/raw/main/ofl/scheherazadenew/ScheherazadeNew-Bold.ttf \
-              || echo "تعذر تحميل Scheherazade New، هيتم استخدام Amiri Quran"
-          fi
+          sudo apt-get install -y ffmpeg libraqm0 libraqm-dev libfribidi0 libfribidi-dev libharfbuzz0b fontconfig
 
       - name: Install Python Packages
         run: |
           pip install --upgrade pip
-          pip install requests pillow
+          pip install requests pillow fonttools brotli
 
-      - name: Verify RAQM, FFmpeg and font
+      - name: Install KFGQPC Uthmanic HAFS Font
         run: |
-          python3 -c "from PIL import features; assert features.check('raqm'), 'RAQM مش شغال'; print('RAQM OK')"
+          set -euo pipefail
+          FONT_DIR="$HOME/.local/share/fonts"
+          mkdir -p "$FONT_DIR"
+          curl -fL --retry 3 \
+            "https://raw.githubusercontent.com/mustafa0x/qpc-fonts/f93bf5f3/various-woff2/UthmanicHafs1%20Ver09.woff2" \
+            -o "$RUNNER_TEMP/KFGQPC-Uthmanic-HAFS.woff2"
+          python3 - <<'PY'
+          from fontTools.ttLib import TTFont
+          import os
+          src = os.path.join(os.environ["RUNNER_TEMP"], "KFGQPC-Uthmanic-HAFS.woff2")
+          dst = os.path.expanduser("~/.local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf")
+          font = TTFont(src)
+          font.flavor = None
+          font.save(dst)
+          print("Installed:", dst)
+          PY
+          fc-cache -f "$FONT_DIR"
+          echo "FONT_PATH=$FONT_DIR/KFGQPC-Uthmanic-HAFS.ttf" >> "$GITHUB_ENV"
+
+      - name: Verify RAQM, FFmpeg and KFGQPC font
+        run: |
+          python3 - <<'PY'
+          from PIL import features, ImageFont
+          import os
+          assert features.check('raqm'), 'RAQM مش شغال'
+          path = os.environ['FONT_PATH']
+          ImageFont.truetype(path, 64, layout_engine=ImageFont.Layout.RAQM)
+          assert os.path.getsize(path) > 10000, 'KFGQPC font file is empty or invalid'
+          print('RAQM + KFGQPC OK:', path)
+          PY
           ffmpeg -version | head -1
-          fc-list | grep -i "Amiri" || (echo "خط Amiri مش موجود" && exit 1)
 
       - name: Run Clip Generator & Publish
         env:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-          # يوتيوب
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           YT_PRIVACY: ${{ inputs.privacy || vars.YT_PRIVACY || 'public' }}
-          # تليجرام
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          # يدوي: اللي تختاره. مجدول: المتغير DEFAULT_RECITER (Settings → Variables) أو minshawi
           RECITER: ${{ inputs.reciter || vars.DEFAULT_RECITER || 'minshawi' }}
           SURAH: ${{ inputs.surah }}
           START_SURAH: '2'
           PROGRESS_MODE: ${{ vars.PROGRESS_MODE || 'shared' }}
-          BG_MODE: ${{ vars.BG_MODE || 'black' }}
-          LINES_PER_CARD: ${{ vars.LINES_PER_CARD || '2' }}
-          FONT_STYLE: ${{ vars.FONT_STYLE || 'scheherazade' }}
+          BG_MODE: black
+          LINES_PER_CARD: '1'
+          FONT_STYLE: kfgqpc
           SYNC_LEAD_MS: '0'
           STRICT_SYNC: '1'
           CHECK_RECITERS: ${{ inputs.check_reciters && '1' || '0' }}
