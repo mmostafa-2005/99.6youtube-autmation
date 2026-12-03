@@ -443,8 +443,19 @@ def get_pixabay_video():
 # 5. تقسيم النص وتوقيت الكلمات
 # ----------------------------------------------------------------------------
 def clean_quran_display_marks(text):
-    """إزالة رموز الزخرفة والفواصل القرآنية الدائرية من النص المعروض فقط."""
-    return "".join(ch for ch in str(text) if ch not in {"\u06dd", "\u06de", "\u06e9"})
+    """إزالة علامات الوقف والزخارف القرآنية غير المنطوقة من العرض فقط.
+
+    نطاق U+06D6..U+06ED يحتوي علامات وقف/مواضع/زخارف قرآنية، ومنها
+    علامة نهاية الآية ورمز ربع الحزب الدائري اللذان ظهرا كدوائر داخل السطر.
+    نُبقي التشكيل العربي المعتاد (U+064B..U+065F) كما هو.
+    """
+    cleaned = []
+    for ch in str(text):
+        cp = ord(ch)
+        if 0x06D6 <= cp <= 0x06ED:
+            continue
+        cleaned.append(ch)
+    return "".join(cleaned)
 
 
 def split_words(text):
@@ -601,7 +612,8 @@ def fetch_api_words(surah, ayah):
         ws.sort(key=lambda w: w["position"])
         if [w["position"] for w in ws] != list(range(1, len(ws) + 1)):
             return None
-        return [clean_quran_display_marks(w["text_uthmani"]) for w in ws]
+        cleaned_words = [clean_quran_display_marks(w["text_uthmani"]) for w in ws]
+        return [word for word in cleaned_words if word.strip()]
     except Exception as e:
         print(f"[!] تعذر جلب كلمات الـ API للآية {surah}:{ayah}: {e}")
         return None
