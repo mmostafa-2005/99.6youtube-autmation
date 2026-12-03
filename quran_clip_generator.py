@@ -22,6 +22,7 @@ Quran short-video generator (v2.2: ظهور كلمة بكلمة + شكل مشغ�
     TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID   (Secrets) لإرسال الفيديو على تليجرام
     SYNC_LEAD_MS    غير مستخدم؛ ظهور الكلمة يبدأ عند توقيت الـ API دون تقديم
     STRICT_SYNC     1 (الافتراضي) = لو توقيت الكلمات مش جاي من الـ API يوقف المقطع بدل ما ينشر مقطع غير مضبوط | 0 = يسمح بتوقيت تقديري
+    MAX_ESTIMATED_WORDS  أقصى عدد كلمات في الآية الواحدة مسموح استنتاج توقيتها لما الـ API يغلط في ترقيم segments (الافتراضي 6، و0 = بدون سماح)
     FONT_STYLE      kfgqpc (الافتراضي: KFGQPC Uthmanic HAFS) | scheherazade | amiri. أو FONT_PATH لمسار خط تاني
     SHOW_RECITER    0 = يخفي اسم القارئ من أعلى الشاشة (الافتراضي 1)
     FADE_FRAMES     مدة fade-in لكل كلمة بالفريمات (الافتراضي 6 ≈ 0.2 ثانية، 1 = من غير fade)
@@ -96,6 +97,7 @@ SHOW_RECITER = os.environ.get("SHOW_RECITER", "1").strip() != "0"
 FONT_STYLE = os.environ.get("FONT_STYLE", "kfgqpc").strip().lower()   # kfgqpc | scheherazade | amiri
 SYNC_LEAD = 0.0  # لا تعرض أي كلمة قبل توقيتها المسجل من الـ API   # لا تعرض الكلمة قبل توقيتها
 STRICT_SYNC = os.environ.get("STRICT_SYNC", "1").strip() != "0"           # 1 = ارفض أي مقطع توقيت كلماته تقديري
+MAX_ESTIMATED_WORDS = max(0, int(os.environ.get("MAX_ESTIMATED_WORDS", "6") or 6))  # أقصى عدد كلمات تُستنتج بين كلمات مؤكدة وتُعتبر مقبولة
 FADE_FRAMES = max(1, int(os.environ.get("FADE_FRAMES", "6") or 6))   # مدة الـ fade-in بالفريمات (6 ≈ 0.2 ث)
 
 MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024
@@ -529,6 +531,27 @@ def plan_chunks(words, max_w=MAX_WORDS_PER_LINE):
     return out
 
 
+def _longest_increasing_segments(playback):
+    """أطول تسلسل من (word_pos, start) بحيث word_pos يزيد والزمن ما يرجعش لورا.
+    بيتجاهل الـ segments الشاذة (زي segment واخد رقم كلمة غلط) ويرجّع {word_pos: start}."""
+    m = len(playback)
+    if m == 0:
+        return {}
+    best = [1] * m
+    prev = [-1] * m
+    for i in range(m):
+        for j in range(i):
+            if (playback[j][0] < playback[i][0] and playback[j][1] <= playback[i][1]
+                    and best[j] + 1 > best[i]):
+                best[i], prev[i] = best[j] + 1, j
+    i = max(range(m), key=lambda k: best[k])
+    chain = []
+    while i != -1:
+        chain.append(playback[i])
+        i = prev[i]
+    return {pos: start for pos, start in reversed(chain)}
+
+
 def _segment_starts(ayah_ts, n):
     """يبني توقيتًا حقيقيًا لكل كلمة مع احترام ترتيب تشغيل الصوت.
     Quran.com يرسل segments بترتيب الصوت؛ عند تكرار القارئ لعبارة قد يتكرر
@@ -589,6 +612,12 @@ def _segment_starts(ayah_ts, n):
                 found = start_sec
                 break
         if found is None:
+            # الـ API أحياناً يغلط في ترقيم segment (مثلاً آية 256 من البقرة: أول segment
+            # واخد رقم 9 بدل ما يغطي الكلمات 1-4). بدل ما نفشل، ناخد أطول تسلسل
+            # متزايد من الـ segments السليمة، والكلمات الناقصة بس تتوزع بينهم.
+            partial = _longest_increasing_segments(playback)
+            if len(partial) >= max(2, n // 2):
+                return partial, ""
             missing = [str(k) for k in range(word_pos, n + 1)
                        if not any(t >= previous_time - 0.03 for t in candidates[k])]
             detail = ", ".join(missing[:10]) if missing else str(word_pos)
@@ -631,7 +660,8 @@ def word_start_times(ayah_ts, words):
             else:
                 i += 1
         note = f"{len(missing)} كلمة بتوقيت تقديري بين كلمات مؤكدة: {missing}" if missing else ""
-        return starts, (len(missing) == 0), note
+        tolerated = (len(missing) <= MAX_ESTIMATED_WORDS and len(missing) <= 0.4 * n)
+        return starts, (len(missing) == 0 or tolerated), note
     weights = [max(1, len(w)) for w in words]
     total, acc, out = sum(weights), 0, []
     for wt in weights:
