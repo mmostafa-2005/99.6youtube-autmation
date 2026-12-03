@@ -443,19 +443,8 @@ def get_pixabay_video():
 # 5. تقسيم النص وتوقيت الكلمات
 # ----------------------------------------------------------------------------
 def clean_quran_display_marks(text):
-    """إزالة علامات الوقف والزخارف القرآنية غير المنطوقة من العرض فقط.
-
-    نطاق U+06D6..U+06ED يحتوي علامات وقف/مواضع/زخارف قرآنية، ومنها
-    علامة نهاية الآية ورمز ربع الحزب الدائري اللذان ظهرا كدوائر داخل السطر.
-    نُبقي التشكيل العربي المعتاد (U+064B..U+065F) كما هو.
-    """
-    cleaned = []
-    for ch in str(text):
-        cp = ord(ch)
-        if 0x06D6 <= cp <= 0x06ED:
-            continue
-        cleaned.append(ch)
-    return "".join(cleaned)
+    """إزالة رموز الزخرفة والفواصل القرآنية الدائرية من النص المعروض فقط."""
+    return "".join(ch for ch in str(text) if ch not in {"\u06dd", "\u06de", "\u06e9"})
 
 
 def split_words(text):
@@ -612,8 +601,7 @@ def fetch_api_words(surah, ayah):
         ws.sort(key=lambda w: w["position"])
         if [w["position"] for w in ws] != list(range(1, len(ws) + 1)):
             return None
-        cleaned_words = [clean_quran_display_marks(w["text_uthmani"]) for w in ws]
-        return [word for word in cleaned_words if word.strip()]
+        return [clean_quran_display_marks(w["text_uthmani"]) for w in ws]
     except Exception as e:
         print(f"[!] تعذر جلب كلمات الـ API للآية {surah}:{ayah}: {e}")
         return None
@@ -845,8 +833,15 @@ def build_video(surah_num, reciter_key, reciter_name, surah_name, verses_text, t
                   f"segments={str(timestamps[ayah].get('segments'))[:300]}")
             estimated.append(ayah)
         plan = plan_chunks(words)
-        num_ar = str(ayah).translate(ARABIC_DIGITS)
-        units = words  # لا نضيف رمز نهاية الآية الدائري أو رقمها داخل الفيديو
+        # أرقام حدود المقطع فقط بأسلوب المصحف: رقم البداية قبل أول كلمة،
+        # ورقم النهاية بعد آخر كلمة. لا نعرض أرقامًا أو دوائر بين الآيات.
+        units = list(words)
+        if ayah == start_ayah:
+            start_num = str(ayah).translate(ARABIC_DIGITS)
+            units[0] = f"\u06dd{start_num} {units[0]}"
+        if ayah == end_ayah:
+            end_num = str(ayah).translate(ARABIC_DIGITS)
+            units[-1] = f"{units[-1]} \u06dd{end_num}"
         lines = [(units[a:b], [max(0.0, min(duration, s - t_start - SYNC_LEAD + SYNC_DELAY)) for s in starts[a:b]])
                  for a, b in plan]
         for i in range(0, len(lines), LINES_PER_CARD):
