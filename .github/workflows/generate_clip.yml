@@ -39,6 +39,21 @@ on:
         required: false
         default: false
         type: boolean
+      check_surah:
+        description: 'رقم السورة المطلوب فحص توقيتاتها (وضع فحص القراء فقط)'
+        required: false
+        default: '2'
+        type: string
+      check_ayah:
+        description: 'رقم أول آية للفحص (وضع فحص القراء فقط)'
+        required: false
+        default: '256'
+        type: string
+      check_end_ayah:
+        description: 'رقم آخر آية للفحص (اختياري، الافتراضي نفس أول آية)'
+        required: false
+        default: ''
+        type: string
 
 # ما يشتغلش تشغيلين مع بعض (عشان ما يحصلش تعارض على quran_clips.db)
 concurrency:
@@ -110,11 +125,13 @@ jobs:
           # shared = يكمل بعد آخر مقطع في الداتا بيز (أي قارئ) | per_reciter = تقدم مستقل لكل قارئ
           PROGRESS_MODE: ${{ vars.PROGRESS_MODE || 'shared' }}
           CHECK_RECITERS: ${{ inputs.check_reciters && '1' || '0' }}
+          CHECK_SURAH: ${{ inputs.check_surah || '2' }}
+          CHECK_AYAH: ${{ inputs.check_ayah || '256' }}
+          CHECK_END_AYAH: ${{ inputs.check_end_ayah || inputs.check_ayah || '256' }}
           BG_MODE: 'black'
           FONT_PATH: '/home/runner/.local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf'
           SYNC_LEAD_MS: '0'
-          SYNC_DELAY_MS: '180'
-          LINES_PER_CARD: '1'
+          LINES_PER_CARD: ${{ vars.LINES_PER_CARD || '2' }}
           HIGHLIGHT: ${{ vars.HIGHLIGHT || '0' }}
         run: |
           python3 quran_clip_generator.py
