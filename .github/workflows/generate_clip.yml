@@ -130,6 +130,7 @@ jobs:
           FONT_STYLE: kfgqpc
           SYNC_LEAD_MS: '0'
           STRICT_SYNC: '1'
+          MAX_ESTIMATED_WORDS: '6'
           CHECK_RECITERS: ${{ inputs.check_reciters && '1' || '0' }}
           CHECK_SURAH: '2'
           CHECK_AYAH: '256'
