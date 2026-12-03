@@ -15,14 +15,14 @@ Quran short-video generator (v2.2: ظهور كلمة بكلمة + شكل مشغ�
     PROGRESS_MODE   shared (الافتراضي) | per_reciter
     CHECK_RECITERS  لو = 1: يفحص كل القراء المعرّفين ويطبع النتيجة فقط
     BG_MODE         black (الافتراضي: شاشة سوداء) | video (فيديو طبيعة من Pixabay)
-    LINES_PER_CARD  عدد الأسطر في الكارت: 1 أو 2 (الافتراضي 2) - كل سطر 4 كلمات بالكتير
+    LINES_PER_CARD  سطر واحد فقط في كل كارت؛ عند امتلائه يختفي ويظهر السطر التالي
     HIGHLIGHT       لو = 1: الكلمة اللي بتتقال دلوقتي تظهر بلون ذهبي (الافتراضي 0)
     YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET / YOUTUBE_REFRESH_TOKEN   (Secrets) للنشر على يوتيوب
     YT_PRIVACY      public (الافتراضي) | unlisted | private
     TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID   (Secrets) لإرسال الفيديو على تليجرام
-    SYNC_LEAD_MS    إزاحة ظهور الكلمة بالمللي ثانية (الافتراضي 0؛ لا تعرض الكلمة قبل توقيتها)
+    SYNC_LEAD_MS    غير مستخدم؛ ظهور الكلمة يبدأ عند توقيت الـ API دون تقديم
     STRICT_SYNC     1 (الافتراضي) = لو توقيت الكلمات مش جاي من الـ API يوقف المقطع بدل ما ينشر مقطع غير مضبوط | 0 = يسمح بتوقيت تقديري
-    FONT_STYLE      scheherazade (الافتراضي: Scheherazade New Bold) | amiri (Amiri Quran القديم). أو FONT_PATH لمسار خط تاني
+    FONT_STYLE      kfgqpc (الافتراضي: KFGQPC Uthmanic HAFS) | scheherazade | amiri. أو FONT_PATH لمسار خط تاني
     SHOW_RECITER    0 = يخفي اسم القارئ من أعلى الشاشة (الافتراضي 1)
     FADE_FRAMES     مدة fade-in لكل كلمة بالفريمات (الافتراضي 6 ≈ 0.2 ثانية، 1 = من غير fade)
 """
@@ -90,11 +90,11 @@ MAX_WORDS_PER_LINE = 4
 
 PROGRESS_MODE = os.environ.get("PROGRESS_MODE", "shared").strip().lower()
 BG_MODE = os.environ.get("BG_MODE", "black").strip().lower()
-LINES_PER_CARD = min(2, max(1, int(os.environ.get("LINES_PER_CARD", "2") or 2)))
+LINES_PER_CARD = 1  # سطر واحد فقط؛ لا تسمح بإظهار سطرين معًا
 HIGHLIGHT = os.environ.get("HIGHLIGHT", "0").strip() == "1"
 SHOW_RECITER = os.environ.get("SHOW_RECITER", "1").strip() != "0"
-FONT_STYLE = os.environ.get("FONT_STYLE", "scheherazade").strip().lower()   # scheherazade | amiri
-SYNC_LEAD = max(0.0, float(os.environ.get("SYNC_LEAD_MS", "0") or 0) / 1000.0)   # لا تعرض الكلمة قبل توقيتها
+FONT_STYLE = os.environ.get("FONT_STYLE", "kfgqpc").strip().lower()   # kfgqpc | scheherazade | amiri
+SYNC_LEAD = 0.0  # لا تعرض أي كلمة قبل توقيتها المسجل من الـ API   # لا تعرض الكلمة قبل توقيتها
 STRICT_SYNC = os.environ.get("STRICT_SYNC", "1").strip() != "0"           # 1 = ارفض أي مقطع توقيت كلماته تقديري
 FADE_FRAMES = max(1, int(os.environ.get("FADE_FRAMES", "6") or 6))   # مدة الـ fade-in بالفريمات (6 ≈ 0.2 ث)
 
@@ -110,7 +110,7 @@ TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
 STOP_MARKS = "\u06d6\u06d7\u06d8\u06d9\u06da\u06db\u06dc"
-STANDALONE_MARKS = set(STOP_MARKS) | {"\u06de", "\u06e9"}
+STANDALONE_MARKS = set(STOP_MARKS)
 PHRASE_BREAK_MARKS = set("\u06d7\u06d8\u06da\u06db")
 
 # ألوان واجهة المشغّل
@@ -144,7 +144,7 @@ _FONT_CACHE = {}
 
 def _find_files(names):
     here = os.path.dirname(os.path.abspath(__file__))
-    roots = ["/usr/share/fonts", "/usr/local/share/fonts", os.path.join(here, "fonts"), "fonts"]
+    roots = [os.path.expanduser("~/.local/share/fonts"), "/usr/share/fonts", "/usr/local/share/fonts", os.path.join(here, "fonts"), "fonts"]
     for n in names:
         for root in roots:
             hits = sorted(glob.glob(os.path.join(root, "**", n), recursive=True))
@@ -159,12 +159,14 @@ def find_font():
         return _FONT_CACHE["f"]
     env = os.environ.get("FONT_PATH")
     path = env if env and os.path.exists(env) else None
-    if not path and FONT_STYLE == "scheherazade":
+    if not path and FONT_STYLE in ("kfgqpc", "uthmanic"):
+        path = _find_files(["KFGQPC-Uthmanic-HAFS.ttf", "*Uthmanic*HAFS*.ttf"])
+        if not path:
+            print("[!] خط KFGQPC غير موجود؛ تجربة Scheherazade ثم Amiri كبديل.")
+    if not path and FONT_STYLE in ("kfgqpc", "uthmanic", "scheherazade"):
         path = _find_files(["ScheherazadeNew-Bold.ttf", "ScheherazadeNew-SemiBold.ttf",
                             "ScheherazadeNew-Medium.ttf", "ScheherazadeNew-Regular.ttf",
                             "Scheherazade*Bold*.ttf", "Scheherazade*.ttf"])
-        if not path:
-            print("[!] خط Scheherazade New مش موجود، هيتم استخدام Amiri Quran.")
     if not path:
         path = _find_files(["AmiriQuran*.ttf", "Amiri-Regular.ttf", "Amiri*.ttf"])
     if not path:
@@ -482,7 +484,10 @@ def get_pixabay_video():
 # 5. تقسيم النص وتوقيت الكلمات
 # ----------------------------------------------------------------------------
 def split_words(text):
-    """يقسم الآية لكلمات ويلصق علامات الوقف المنفصلة بالكلمة السابقة."""
+    """يقسم الآية لكلمات، مع حذف العلامات الزخرفية الدائرية فقط."""
+    # ۞ (U+06DE) علامة ربع الحزب، و۩ (U+06E9) علامة السجدة؛ لا نعرضهما داخل السطر.
+    # التشكيل وعلامات الوقف القرآنية الأخرى تظل كما هي.
+    text = str(text).replace("\u06de", "").replace("\u06e9", "")
     words = []
     for tok in text.split():
         if words and all(ch in STANDALONE_MARKS for ch in tok):
@@ -596,7 +601,7 @@ def _segment_starts(ayah_ts, n):
 
 def word_start_times(ayah_ts, words):
     """يرجّع (توقيت بداية كل كلمة، هل مبني على توقيت حقيقي من الـ API؟، ملاحظة).
-    كلمة ناقص لها segment بتتحسب بالتناسب بين أقرب كلمتين مؤكدتين (لا بتخمين على الآية كلها)."""
+    أي كلمة ناقص لها segment تُعلّم كتوقيت تقديري؛ STRICT_SYNC يمنع نشر المقطع."""
     n = len(words)
     a_from, a_to = ayah_ts["from"], ayah_ts["to"]
     vals, reason = _segment_starts(ayah_ts, n)
@@ -626,7 +631,7 @@ def word_start_times(ayah_ts, words):
             else:
                 i += 1
         note = f"{len(missing)} كلمة بتوقيت تقديري بين كلمات مؤكدة: {missing}" if missing else ""
-        return starts, not missing, note
+        return starts, (len(missing) == 0), note
     weights = [max(1, len(w)) for w in words]
     total, acc, out = sum(weights), 0, []
     for wt in weights:
@@ -743,10 +748,6 @@ def make_renderer(font_path, ui_path, size, pages, header_text, reciter_name, fu
     def render(state, sec):
         img = base.copy()
         pi, k, lvl = state
-        if k == 1 and pi > 0 and lvl < FADE_FRAMES:           # الصفحة القديمة بتختفي تدريجياً
-            a = 1 - lvl / FADE_FRAMES
-            for u, (x, y, w) in zip(flats[pi - 1], layouts[pi - 1]):
-                draw_word(img, u, x, y, w, qfont, size, WHITE, a)
         for i, (u, (x, y, w)) in enumerate(list(zip(flats[pi], layouts[pi]))[:k]):
             color = GOLD if (HIGHLIGHT and i == k - 1) else WHITE
             a = lvl / FADE_FRAMES if (i == k - 1 and lvl < FADE_FRAMES) else 1.0
@@ -888,7 +889,11 @@ def build_video(surah_num, reciter_key, reciter_name, surah_name, verses_text, t
             estimated.append(ayah)
         plan = plan_chunks(words)
         num_ar = str(ayah).translate(ARABIC_DIGITS)
-        units = words[:-1] + [f"{words[-1]} \u06dd{num_ar}"]      # رقم الآية يظهر مع آخر كلمة
+        units = list(words)
+        if ayah == start_ayah:
+            units[0] = f"\u06dd{num_ar} {units[0]}"   # رقم أول آية في بداية المقطع
+        if ayah == end_ayah:
+            units[-1] = f"{units[-1]} \u06dd{num_ar}" # رقم آخر آية في نهاية المقطع
         lines = [(units[a:b], [max(0.0, min(duration, s - t_start - SYNC_LEAD)) for s in starts[a:b]])
                  for a, b in plan]
         for i in range(0, len(lines), LINES_PER_CARD):
