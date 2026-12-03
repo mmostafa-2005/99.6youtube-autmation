@@ -24,8 +24,8 @@ Quran short-video generator (v2.2: ظهور كلمة بكلمة + شكل مشغ�
     STRICT_SYNC     1 (الافتراضي) = لو توقيت الكلمات مش جاي من الـ API يوقف المقطع بدل ما ينشر مقطع غير مضبوط | 0 = يسمح بتوقيت تقديري
     MAX_ESTIMATED_WORDS  أقصى عدد كلمات في الآية الواحدة مسموح استنتاج توقيتها لما الـ API يغلط في ترقيم segments (الافتراضي 6، و0 = بدون سماح)
     FONT_STYLE      kfgqpc (الافتراضي: KFGQPC Uthmanic HAFS) | scheherazade | amiri. أو FONT_PATH لمسار خط تاني
-    SHOW_RECITER    0 = يخفي اسم القارئ من أعلى الشاشة (الافتراضي 1)
-    FADE_FRAMES     مدة fade-in لكل كلمة بالفريمات (الافتراضي 1 = الكلمة تظهر كاملة فوراً مع الصوت، 6 ≈ 0.2 ثانية fade)
+    SHOW_RECITER    1 = يظهر اسم القارئ أعلى الشاشة (الافتراضي 0 = مخفي)
+    FADE_FRAMES     مدة fade-in لكل كلمة بالفريمات (الافتراضي 4 ≈ 0.13 ثانية fade-in لكل كلمة، 1 = من غير fade)
 """
 import glob
 import json
@@ -93,12 +93,12 @@ PROGRESS_MODE = os.environ.get("PROGRESS_MODE", "shared").strip().lower()
 BG_MODE = os.environ.get("BG_MODE", "black").strip().lower()
 LINES_PER_CARD = 1  # سطر واحد فقط؛ لا تسمح بإظهار سطرين معًا
 HIGHLIGHT = os.environ.get("HIGHLIGHT", "0").strip() == "1"
-SHOW_RECITER = os.environ.get("SHOW_RECITER", "1").strip() != "0"
+SHOW_RECITER = os.environ.get("SHOW_RECITER", "0").strip() == "1"
 FONT_STYLE = os.environ.get("FONT_STYLE", "kfgqpc").strip().lower()   # kfgqpc | scheherazade | amiri
 SYNC_LEAD = float(os.environ.get("SYNC_LEAD_MS", "0") or 0) / 1000.0   # موجب = الكلمة تظهر بدري شوية، سالب = متأخر (الافتراضي 0 = بالظبط على توقيت الـ API)
 STRICT_SYNC = os.environ.get("STRICT_SYNC", "1").strip() != "0"           # 1 = ارفض أي مقطع توقيت كلماته تقديري
 MAX_ESTIMATED_WORDS = max(0, int(os.environ.get("MAX_ESTIMATED_WORDS", "6") or 6))  # أقصى عدد كلمات تُستنتج بين كلمات مؤكدة وتُعتبر مقبولة
-FADE_FRAMES = max(1, int(os.environ.get("FADE_FRAMES", "1") or 1))   # مدة الـ fade-in بالفريمات (1 = بدون fade)
+FADE_FRAMES = max(1, int(os.environ.get("FADE_FRAMES", "4") or 4))   # مدة الـ fade-in بالفريمات (4 ≈ 0.13 ث)
 
 MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024
 TELEGRAM_LIMIT_BYTES = 48 * 1024 * 1024
@@ -485,11 +485,51 @@ def get_pixabay_video():
 # ----------------------------------------------------------------------------
 # 5. تقسيم النص وتوقيت الكلمات
 # ----------------------------------------------------------------------------
+_CMAP_CACHE = {}
+# تنوين "مفتوح" (Uthmani) بيتحوّل لتنوين عادي، والخطوط اللي مالهاش glyph ليه كانت بترسم دايرة منقّطة
+_OPEN_TANWEEN = {"\u08f0": "\u064b", "\u08f1": "\u064c", "\u08f2": "\u064d"}
+# علامات الألف/الواو الساكنة (دايرة/مستطيل صغير) - بنشيلها عشان متظهرش كدايرة
+_DROP_MARKS = {"\u06df", "\u06e0"}
+_KEEP_ANY = set(" \t\n\u200c\u200d\u200e\u200f\u00a0\ufeff")
+
+
+def _font_cmap():
+    if "c" not in _CMAP_CACHE:
+        cmap = None
+        try:
+            from fontTools.ttLib import TTFont
+            cmap = set(TTFont(find_font(), lazy=True).getBestCmap().keys())
+            if len(cmap) < 100:
+                cmap = None
+        except Exception as e:
+            print(f"[!] تعذر قراءة جدول حروف الخط ({e}); هيتم الاكتفاء بحذف علامات الدوائر المعروفة.")
+        _CMAP_CACHE["c"] = cmap
+    return _CMAP_CACHE["c"]
+
+
+def clean_text(text):
+    """يشيل أي علامة بيرسمها الخط كدايرة منقّطة (لأنه مالوش glyph ليها) من غير ما يغيّر عدد الكلمات."""
+    cmap = _font_cmap()
+    out, dropped = [], set()
+    for ch in str(text):
+        ch = _OPEN_TANWEEN.get(ch, ch)
+        if ch in _DROP_MARKS:
+            continue
+        if cmap is not None and ch not in _KEEP_ANY and ord(ch) not in cmap:
+            dropped.add(ch)
+            continue
+        out.append(ch)
+    if dropped and not _CMAP_CACHE.get("logged"):
+        _CMAP_CACHE["logged"] = True
+        print("[i] علامات الخط مالوش glyph ليها واتشالت: " + " ".join(f"U+{ord(c):04X}" for c in sorted(dropped)))
+    return "".join(out)
+
+
 def split_words(text):
     """يقسم الآية لكلمات، مع حذف العلامات الزخرفية الدائرية فقط."""
     # ۞ (U+06DE) علامة ربع الحزب، و۩ (U+06E9) علامة السجدة؛ لا نعرضهما داخل السطر.
     # التشكيل وعلامات الوقف القرآنية الأخرى تظل كما هي.
-    text = str(text).replace("\u06de", "").replace("\u06e9", "")
+    text = clean_text(str(text).replace("\u06de", "").replace("\u06e9", ""))
     words = []
     for tok in text.split():
         if words and all(ch in STANDALONE_MARKS for ch in tok):
@@ -680,7 +720,7 @@ def fetch_api_words(surah, ayah):
         ws.sort(key=lambda w: w["position"])
         if [w["position"] for w in ws] != list(range(1, len(ws) + 1)):
             return None
-        return [w["text_uthmani"] for w in ws]
+        return [clean_text(w["text_uthmani"]) for w in ws]
     except Exception as e:
         print(f"[!] تعذر جلب كلمات الـ API للآية {surah}:{ayah}: {e}")
         return None
