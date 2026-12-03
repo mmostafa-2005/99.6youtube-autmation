@@ -88,9 +88,10 @@ MAX_WORDS_PER_LINE = 4
 
 PROGRESS_MODE = os.environ.get("PROGRESS_MODE", "shared").strip().lower()
 BG_MODE = os.environ.get("BG_MODE", "black").strip().lower()
-LINES_PER_CARD = 1  # سطر واحد فقط؛ عند اكتماله يختفي ويبدأ السطر التالي
+LINES_PER_CARD = 1  # سطر واحد فقط في كل مرة
 HIGHLIGHT = os.environ.get("HIGHLIGHT", "0").strip() == "1"
-SYNC_LEAD = float(os.environ.get("SYNC_LEAD_MS", "0") or 0) / 1000.0   # الكلمة تبدأ تظهر قبل نطقها بالمدة دي
+SYNC_LEAD = float(os.environ.get("SYNC_LEAD_MS", "0") or 0) / 1000.0
+SYNC_DELAY = max(0.0, float(os.environ.get("SYNC_DELAY_MS", "180") or 180) / 1000.0)  # تأخير بسيط حتى يبدأ نطق الكلمة فعلياً
 STRICT_SYNC = os.environ.get("STRICT_SYNC", "1").strip() != "0"           # 1 = ارفض أي مقطع توقيت كلماته تقديري
 FADE_FRAMES = max(1, int(os.environ.get("FADE_FRAMES", "6") or 6))   # مدة الـ fade-in بالفريمات (6 ≈ 0.2 ث)
 
@@ -441,14 +442,20 @@ def get_pixabay_video():
 # ----------------------------------------------------------------------------
 # 5. تقسيم النص وتوقيت الكلمات
 # ----------------------------------------------------------------------------
+def clean_quran_display_marks(text):
+    """إزالة رموز الزخرفة والفواصل القرآنية الدائرية من النص المعروض فقط."""
+    return "".join(ch for ch in str(text) if ch not in {"\u06dd", "\u06de", "\u06e9"})
+
+
 def split_words(text):
-    """يقسم الآية لكلمات ويلصق علامات الوقف المنفصلة بالكلمة السابقة."""
+    """يقسم الآية لكلمات مع حذف الرموز الزخرفية غير المنطوقة."""
+    text = clean_quran_display_marks(text)
     words = []
     for tok in text.split():
         if words and all(ch in STANDALONE_MARKS for ch in tok):
-            words[-1] = f"{words[-1]} {tok}"
-        else:
-            words.append(tok)
+            # علامات الوقف النصية لا تتحول إلى رمز مرئي منفصل.
+            continue
+        words.append(tok)
     return words
 
 
@@ -594,7 +601,7 @@ def fetch_api_words(surah, ayah):
         ws.sort(key=lambda w: w["position"])
         if [w["position"] for w in ws] != list(range(1, len(ws) + 1)):
             return None
-        return [w["text_uthmani"] for w in ws]
+        return [clean_quran_display_marks(w["text_uthmani"]) for w in ws]
     except Exception as e:
         print(f"[!] تعذر جلب كلمات الـ API للآية {surah}:{ayah}: {e}")
         return None
@@ -827,8 +834,8 @@ def build_video(surah_num, reciter_key, reciter_name, surah_name, verses_text, t
             estimated.append(ayah)
         plan = plan_chunks(words)
         num_ar = str(ayah).translate(ARABIC_DIGITS)
-        units = words[:-1] + [f"{words[-1]} \u06dd{num_ar}"]      # رقم الآية يظهر مع آخر كلمة
-        lines = [(units[a:b], [max(0.0, min(duration, s - t_start - SYNC_LEAD)) for s in starts[a:b]])
+        units = words  # لا نضيف رمز نهاية الآية الدائري أو رقمها داخل الفيديو
+        lines = [(units[a:b], [max(0.0, min(duration, s - t_start - SYNC_LEAD + SYNC_DELAY)) for s in starts[a:b]])
                  for a, b in plan]
         for i in range(0, len(lines), LINES_PER_CARD):
             grp = lines[i:i + LINES_PER_CARD]
@@ -843,7 +850,7 @@ def build_video(surah_num, reciter_key, reciter_name, surah_name, verses_text, t
             raise RuntimeError(msg + " (STRICT_SYNC=1: تم إيقاف المقطع بدل نشره غير مضبوط)")
         print(f"[!] تحذير: {msg}")
     else:
-        print(f"[✓] توقيت كل الكلمات حقيقي من الـ API | تقديم العرض بـ {SYNC_LEAD * 1000:.0f} ms")
+        print(f"[✓] توقيت الكلمات من الـ API | تأخير العرض الاحتياطي {SYNC_DELAY * 1000:.0f} ms")
 
     size = fit_font_size(font_path, [" ".join(l) for p in pages for l in p["lines"]])
     n_words = sum(len(l) for p in pages for l in p["lines"])
