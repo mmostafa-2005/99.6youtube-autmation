@@ -20,7 +20,7 @@ Quran short-video generator (v2.2: ظهور كلمة بكلمة + شكل مشغ�
     YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET / YOUTUBE_REFRESH_TOKEN   (Secrets) للنشر على يوتيوب
     YT_PRIVACY      public (الافتراضي) | unlisted | private
     TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID   (Secrets) لإرسال الفيديو على تليجرام
-    SYNC_LEAD_MS    الكلمة تبدأ تظهر قبل نطقها بكام ملي ثانية (الافتراضي 100). زوّدها لو النص متأخر، قلّلها لو متقدم
+    SYNC_LEAD_MS    إزاحة ظهور الكلمة بالمللي ثانية (الافتراضي 0؛ لا تعرض الكلمة قبل توقيتها)
     STRICT_SYNC     1 (الافتراضي) = لو توقيت الكلمات مش جاي من الـ API يوقف المقطع بدل ما ينشر مقطع غير مضبوط | 0 = يسمح بتوقيت تقديري
     FONT_STYLE      scheherazade (الافتراضي: Scheherazade New Bold) | amiri (Amiri Quran القديم). أو FONT_PATH لمسار خط تاني
     SHOW_RECITER    0 = يخفي اسم القارئ من أعلى الشاشة (الافتراضي 1)
@@ -94,7 +94,7 @@ LINES_PER_CARD = min(2, max(1, int(os.environ.get("LINES_PER_CARD", "2") or 2)))
 HIGHLIGHT = os.environ.get("HIGHLIGHT", "0").strip() == "1"
 SHOW_RECITER = os.environ.get("SHOW_RECITER", "1").strip() != "0"
 FONT_STYLE = os.environ.get("FONT_STYLE", "scheherazade").strip().lower()   # scheherazade | amiri
-SYNC_LEAD = float(os.environ.get("SYNC_LEAD_MS", "100") or 0) / 1000.0   # الكلمة تبدأ تظهر قبل نطقها بالمدة دي
+SYNC_LEAD = max(0.0, float(os.environ.get("SYNC_LEAD_MS", "0") or 0) / 1000.0)   # لا تعرض الكلمة قبل توقيتها
 STRICT_SYNC = os.environ.get("STRICT_SYNC", "1").strip() != "0"           # 1 = ارفض أي مقطع توقيت كلماته تقديري
 FADE_FRAMES = max(1, int(os.environ.get("FADE_FRAMES", "6") or 6))   # مدة الـ fade-in بالفريمات (6 ≈ 0.2 ث)
 
@@ -332,22 +332,46 @@ def fetch_surah_data(surah_num, reciter_key):
 
 
 def check_reciters():
-    print("[*] فحص القراء المعرّفين (سورة 112 كعينة)...")
-    r = HTTP.get(f"{QCOM}/quran/verses/uthmani", params={"chapter_number": 112}, timeout=60)
+    surah_num = int(os.environ.get("CHECK_SURAH", "2") or 2)
+    ayah_num = int(os.environ.get("CHECK_AYAH", "256") or 256)
+    print(f"[*] فحص توقيت الكلمات للآية {surah_num}:{ayah_num} لكل القراء...")
+    r = HTTP.get(f"{QCOM}/quran/verses/uthmani",
+                 params={"chapter_number": surah_num}, timeout=60)
     r.raise_for_status()
-    vtext = {int(v["verse_key"].split(":")[1]): v["text_uthmani"] for v in r.json()["verses"]}
+    verse_text = {
+        int(v["verse_key"].split(":")[1]): v["text_uthmani"]
+        for v in r.json()["verses"]
+    }
+    if ayah_num not in verse_text:
+        raise RuntimeError(f"الآية {surah_num}:{ayah_num} غير موجودة")
+
+    words = split_words(verse_text[ayah_num])
+    print(f"[*] عدد كلمات النص: {len(words)}")
+    print("[*] فحص فقط: لا يتم إنشاء فيديو أو نشره أو تعديل قاعدة البيانات.")
+
+    passed = []
     for key, cfg in RECITERS.items():
         try:
-            rid, data = resolve_chapter_audio(key, 112)
+            rid, data = resolve_chapter_audio(key, surah_num)
             ts = parse_timestamps(data)
-            validate_timestamps(ts)
-            if len(ts) != 4:
-                raise RuntimeError(f"عدد التوقيتات {len(ts)} بدل 4")
-            exact = sum(1 for a in ts if word_start_times(ts[a], split_words(vtext[a]))[1])
-            tag = "توقيت الكلمات: حقيقي ✓" if exact == len(ts) else f"توقيت الكلمات: ناقص ✗ ({exact}/{len(ts)})"
-            print(f"[OK]   {key} ({cfg['name']}): id={rid} | {tag} | {data['audio_url']}")
+            ayah_ts = ts.get(ayah_num)
+            if not ayah_ts:
+                raise RuntimeError("توقيت الآية غير موجود")
+            starts, exact, note = word_start_times(ayah_ts, words)
+            if exact:
+                print(f"[PASS] {key} ({cfg['name']}) | id={rid} | "
+                      f"كل الكلمات ({len(words)}) لها توقيت API متسلسل")
+                passed.append(key)
+            else:
+                print(f"[FAIL] {key} ({cfg['name']}) | id={rid} | {note}")
         except Exception as e:
             print(f"[FAIL] {key} ({cfg['name']}): {e}")
+
+    if passed:
+        print("[✓] القراء الذين اجتازوا الفحص: " + ", ".join(passed))
+    else:
+        print("[!] لا يوجد قارئ اجتاز فحص التوقيت لهذه الآية.")
+        print("[!] لا تغيّر STRICT_SYNC ولا تستخدم توقيتات تقديرية.")
     return 0
 
 
@@ -501,41 +525,72 @@ def plan_chunks(words, max_w=MAX_WORDS_PER_LINE):
 
 
 def _segment_starts(ayah_ts, n):
-    """يرجّع ({موضع الكلمة: وقت بدايتها}, "") أو (None, سبب الرفض). مفيش تخمين هنا."""
+    """يبني توقيتًا حقيقيًا لكل كلمة مع احترام ترتيب تشغيل الصوت.
+    Quran.com يرسل segments بترتيب الصوت؛ عند تكرار القارئ لعبارة قد يتكرر
+    word_index أو يرجع للخلف. لذلك نبحث عن تسلسل كامل 1..n داخل القائمة
+    بدل ترتيب الفهارس أو أخذ أول ظهور لكل كلمة.
+    """
     raw = ayah_ts.get("segments")
     if not raw:
         return None, "الـ API ما رجّعش segments للآية دي"
+
     a_from, a_to = ayah_ts["from"], ayah_ts["to"]
-    pos_start = {}
+    candidates = {k: [] for k in range(1, n + 1)}
+    playback = []
+
     try:
         for sg in raw:
             if len(sg) >= 4:
-                pos, f = int(sg[1]), float(sg[2])
+                pos, start_ms, end_ms = int(sg[1]), float(sg[2]), float(sg[3])
             elif len(sg) == 3:
-                pos, f = int(sg[0]), float(sg[1])
+                pos, start_ms, end_ms = int(sg[0]), float(sg[1]), float(sg[2])
             else:
                 continue
-            pos_start.setdefault(pos, f / 1000.0)
-    except (ValueError, TypeError):
+
+            # موضع n+1 قد يكون علامة نهاية الآية وليس كلمة منطوقة.
+            if not (1 <= pos <= n):
+                continue
+
+            start_sec = start_ms / 1000.0
+            end_sec = end_ms / 1000.0
+            if end_sec <= start_sec:
+                continue
+            if not (a_from - 0.6 <= start_sec <= a_to + 0.6):
+                continue
+
+            playback.append((pos, start_sec))
+            candidates[pos].append(start_sec)
+    except (ValueError, TypeError, IndexError):
         return None, "شكل segments غير متوقع"
-    if not pos_start:
-        return None, "segments فاضية"
-    max_pos = max(pos_start)
-    if max_pos not in (n, n + 1):                      # n+1 = علامة نهاية الآية
-        return None, f"عدد الكلمات مختلف: النص={n} والـ API={max_pos}"
-    vals = {k: v for k, v in pos_start.items() if 1 <= k <= n}
-    if len(vals) < max(1, int(0.7 * n + 0.5)):
-        return None, f"مواضع ناقصة: {len(vals)} من {n}"
-    ks = sorted(vals)
-    if vals[ks[0]] < a_from - 1.0 and vals[ks[-1]] <= (a_to - a_from) + 1.0:   # توقيتات نسبية لبداية الآية
-        vals = {k: v + a_from for k, v in vals.items()}
-    if any(not (a_from - 0.6 <= v <= a_to + 0.6) for v in vals.values()):
-        return None, "توقيتات الكلمات خارج مدى الآية"
-    prev = -1.0
-    for k in ks:
-        if vals[k] < prev - 0.3:
-            return None, "ترتيب توقيتات الكلمات غير منطقي"
-        prev = max(prev, vals[k])
+
+    if not playback:
+        return None, "segments فاضية أو خارج مدى الآية"
+
+    # التوقيتات يجب أن تتبع ترتيب التشغيل، لكن word_index نفسه قد يرجع للخلف
+    # بسبب تكرار القارئ لعبارة؛ ده سلوك موثق في Quran.com.
+    if any(playback[i][1] < playback[i - 1][1] - 0.03
+           for i in range(1, len(playback))):
+        return None, "ترتيب أزمنة segments نفسها غير متسلسل"
+
+    vals = {}
+    cursor = 0
+    previous_time = a_from - 0.03
+    for word_pos in range(1, n + 1):
+        found = None
+        while cursor < len(playback):
+            pos, start_sec = playback[cursor]
+            cursor += 1
+            if pos == word_pos and start_sec >= previous_time - 0.03:
+                found = start_sec
+                break
+        if found is None:
+            missing = [str(k) for k in range(word_pos, n + 1)
+                       if not any(t >= previous_time - 0.03 for t in candidates[k])]
+            detail = ", ".join(missing[:10]) if missing else str(word_pos)
+            return None, f"تسلسل الكلمات غير مكتمل؛ أول موضع لم يُعثر عليه: {word_pos} (المفقود: {detail})"
+        vals[word_pos] = found
+        previous_time = found
+
     return vals, ""
 
 
@@ -570,8 +625,8 @@ def word_start_times(ayah_ts, words):
                 i = j
             else:
                 i += 1
-        note = f"{len(missing)} كلمة بالتناسب بين كلمات مؤكدة: {missing}" if missing else ""
-        return starts, True, note
+        note = f"{len(missing)} كلمة بتوقيت تقديري بين كلمات مؤكدة: {missing}" if missing else ""
+        return starts, not missing, note
     weights = [max(1, len(w)) for w in words]
     total, acc, out = sum(weights), 0, []
     for wt in weights:
