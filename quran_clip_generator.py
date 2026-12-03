@@ -317,22 +317,65 @@ def fetch_surah_data(surah_num, reciter_key):
 
 
 def check_reciters():
-    print("[*] فحص القراء المعرّفين (سورة 112 كعينة)...")
-    r = HTTP.get(f"{QCOM}/quran/verses/uthmani", params={"chapter_number": 112}, timeout=60)
+    """يفحص توقيت الكلمات للآية/الآيات المحددة لكل قارئ، دون إنتاج أو نشر فيديو."""
+    surah_num = int(os.environ.get("CHECK_SURAH", "2") or 2)
+    ayah_value = (os.environ.get("CHECK_AYAH", "256") or "256").strip()
+    end_value = (os.environ.get("CHECK_END_AYAH", ayah_value) or ayah_value).strip()
+
+    r = HTTP.get(f"{QCOM}/quran/verses/uthmani",
+                 params={"chapter_number": surah_num}, timeout=60)
     r.raise_for_status()
-    vtext = {int(v["verse_key"].split(":")[1]): v["text_uthmani"] for v in r.json()["verses"]}
+    verse_text = {
+        int(v["verse_key"].split(":")[1]): v["text_uthmani"]
+        for v in r.json()["verses"]
+    }
+
+    start_ayah, end_ayah = int(ayah_value), int(end_value)
+    if start_ayah < 1 or end_ayah < start_ayah or end_ayah not in verse_text:
+        raise RuntimeError(
+            f"نطاق الفحص غير صحيح: {surah_num}:{start_ayah}-{end_ayah}"
+        )
+    target_ayahs = list(range(start_ayah, end_ayah + 1))
+    print(f"[*] فحص توقيت الكلمات للآيات {surah_num}:{start_ayah}-{end_ayah}")
+    print("[*] الفحص تشخيصي فقط: لا يتم إنشاء فيديو أو رفعه أو تعديل قاعدة البيانات.")
+
+    passed = []
     for key, cfg in RECITERS.items():
         try:
-            rid, data = resolve_chapter_audio(key, 112)
+            rid, data = resolve_chapter_audio(key, surah_num)
             ts = parse_timestamps(data)
-            validate_timestamps(ts)
-            if len(ts) != 4:
-                raise RuntimeError(f"عدد التوقيتات {len(ts)} بدل 4")
-            exact = sum(1 for a in ts if word_start_times(ts[a], split_words(vtext[a]))[1])
-            tag = "توقيت الكلمات: حقيقي ✓" if exact == len(ts) else f"توقيت الكلمات: ناقص ✗ ({exact}/{len(ts)})"
-            print(f"[OK]   {key} ({cfg['name']}): id={rid} | {tag} | {data['audio_url']}")
+            failures = []
+            for ayah in target_ayahs:
+                if ayah not in ts:
+                    failures.append(f"آية {ayah}: توقيت الآية غير موجود")
+                    continue
+                words = fetch_api_words(surah_num, ayah) or split_words(verse_text[ayah])
+                if not words:
+                    failures.append(f"آية {ayah}: تعذر استخراج الكلمات")
+                    continue
+                starts, exact, note = word_start_times(ts[ayah], words)
+                if not exact:
+                    failures.append(
+                        f"آية {ayah}: توقيت كلمات غير مكتمل ({note or 'بعض الكلمات بلا توقيت مباشر'})"
+                    )
+            if failures:
+                print(f"[FAIL] {key} ({cfg['name']}) | id={rid}")
+                for item in failures:
+                    print(f"       - {item}")
+            else:
+                print(f"[PASS] {key} ({cfg['name']}) | id={rid} | "
+                      f"كل كلمات الآيات {start_ayah}-{end_ayah} لها توقيت API مباشر")
+                print(f"       AUDIO: {data['audio_url']}")
+                passed.append(key)
         except Exception as e:
             print(f"[FAIL] {key} ({cfg['name']}): {e}")
+
+    if passed:
+        print("[✓] القراء الذين اجتازوا الفحص: " + ", ".join(passed))
+        print("[i] اختر قارئًا من القائمة واجعل RECITER باسمه، ثم شغّل التوليد العادي.")
+    else:
+        print("[!] لا يوجد قارئ اجتاز الفحص لهذا النطاق.")
+        print("[!] لا تغيّر STRICT_SYNC ولا تستخدم توقيتات تقديرية؛ يلزم مصدر صوت/توقيت آخر موثوق.")
     return 0
 
 
@@ -833,15 +876,8 @@ def build_video(surah_num, reciter_key, reciter_name, surah_name, verses_text, t
                   f"segments={str(timestamps[ayah].get('segments'))[:300]}")
             estimated.append(ayah)
         plan = plan_chunks(words)
-        # أرقام حدود المقطع فقط بأسلوب المصحف: رقم البداية قبل أول كلمة،
-        # ورقم النهاية بعد آخر كلمة. لا نعرض أرقامًا أو دوائر بين الآيات.
-        units = list(words)
-        if ayah == start_ayah:
-            start_num = str(ayah).translate(ARABIC_DIGITS)
-            units[0] = f"\u06dd{start_num} {units[0]}"
-        if ayah == end_ayah:
-            end_num = str(ayah).translate(ARABIC_DIGITS)
-            units[-1] = f"{units[-1]} \u06dd{end_num}"
+        num_ar = str(ayah).translate(ARABIC_DIGITS)
+        units = words  # لا نضيف رمز نهاية الآية الدائري أو رقمها داخل الفيديو
         lines = [(units[a:b], [max(0.0, min(duration, s - t_start - SYNC_LEAD + SYNC_DELAY)) for s in starts[a:b]])
                  for a, b in plan]
         for i in range(0, len(lines), LINES_PER_CARD):
