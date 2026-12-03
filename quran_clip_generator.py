@@ -20,12 +20,12 @@ Quran short-video generator (v2.2: ظهور كلمة بكلمة + شكل مشغ�
     YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET / YOUTUBE_REFRESH_TOKEN   (Secrets) للنشر على يوتيوب
     YT_PRIVACY      public (الافتراضي) | unlisted | private
     TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID   (Secrets) لإرسال الفيديو على تليجرام
-    SYNC_LEAD_MS    غير مستخدم؛ ظهور الكلمة يبدأ عند توقيت الـ API دون تقديم
+    SYNC_LEAD_MS    معايرة التزامن بالـ ms (الافتراضي 0 = الكلمة تظهر عند توقيت الـ API بالظبط). موجب = أبكر، سالب = أتأخر
     STRICT_SYNC     1 (الافتراضي) = لو توقيت الكلمات مش جاي من الـ API يوقف المقطع بدل ما ينشر مقطع غير مضبوط | 0 = يسمح بتوقيت تقديري
     MAX_ESTIMATED_WORDS  أقصى عدد كلمات في الآية الواحدة مسموح استنتاج توقيتها لما الـ API يغلط في ترقيم segments (الافتراضي 6، و0 = بدون سماح)
     FONT_STYLE      kfgqpc (الافتراضي: KFGQPC Uthmanic HAFS) | scheherazade | amiri. أو FONT_PATH لمسار خط تاني
     SHOW_RECITER    0 = يخفي اسم القارئ من أعلى الشاشة (الافتراضي 1)
-    FADE_FRAMES     مدة fade-in لكل كلمة بالفريمات (الافتراضي 6 ≈ 0.2 ثانية، 1 = من غير fade)
+    FADE_FRAMES     مدة fade-in لكل كلمة بالفريمات (الافتراضي 1 = الكلمة تظهر كاملة فوراً مع الصوت، 6 ≈ 0.2 ثانية fade)
 """
 import glob
 import json
@@ -95,10 +95,10 @@ LINES_PER_CARD = 1  # سطر واحد فقط؛ لا تسمح بإظهار سطر
 HIGHLIGHT = os.environ.get("HIGHLIGHT", "0").strip() == "1"
 SHOW_RECITER = os.environ.get("SHOW_RECITER", "1").strip() != "0"
 FONT_STYLE = os.environ.get("FONT_STYLE", "kfgqpc").strip().lower()   # kfgqpc | scheherazade | amiri
-SYNC_LEAD = 0.0  # لا تعرض أي كلمة قبل توقيتها المسجل من الـ API   # لا تعرض الكلمة قبل توقيتها
+SYNC_LEAD = float(os.environ.get("SYNC_LEAD_MS", "0") or 0) / 1000.0   # موجب = الكلمة تظهر بدري شوية، سالب = متأخر (الافتراضي 0 = بالظبط على توقيت الـ API)
 STRICT_SYNC = os.environ.get("STRICT_SYNC", "1").strip() != "0"           # 1 = ارفض أي مقطع توقيت كلماته تقديري
 MAX_ESTIMATED_WORDS = max(0, int(os.environ.get("MAX_ESTIMATED_WORDS", "6") or 6))  # أقصى عدد كلمات تُستنتج بين كلمات مؤكدة وتُعتبر مقبولة
-FADE_FRAMES = max(1, int(os.environ.get("FADE_FRAMES", "6") or 6))   # مدة الـ fade-in بالفريمات (6 ≈ 0.2 ث)
+FADE_FRAMES = max(1, int(os.environ.get("FADE_FRAMES", "1") or 1))   # مدة الـ fade-in بالفريمات (1 = بدون fade)
 
 MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024
 TELEGRAM_LIMIT_BYTES = 48 * 1024 * 1024
@@ -921,9 +921,9 @@ def build_video(surah_num, reciter_key, reciter_name, surah_name, verses_text, t
         num_ar = str(ayah).translate(ARABIC_DIGITS)
         units = list(words)
         if ayah == start_ayah:
-            units[0] = f"\u06dd{num_ar} {units[0]}"   # رقم أول آية في بداية المقطع
+            units[0] = f"{num_ar} {units[0]}"   # رقم أول آية في بداية المقطع (من غير دايرة)
         if ayah == end_ayah:
-            units[-1] = f"{units[-1]} \u06dd{num_ar}" # رقم آخر آية في نهاية المقطع
+            units[-1] = f"{units[-1]} {num_ar}" # رقم آخر آية في نهاية المقطع (من غير دايرة)
         lines = [(units[a:b], [max(0.0, min(duration, s - t_start - SYNC_LEAD)) for s in starts[a:b]])
                  for a, b in plan]
         for i in range(0, len(lines), LINES_PER_CARD):
@@ -1195,27 +1195,27 @@ def main():
         print("[!] لا توجد مقاطع جديدة.")
         return 0
 
-    yt_url = None
+    yt_url, yt_note = None, ""
     if YT_ENABLED:
         try:
             yt_url = upload_to_youtube(clip)
         except Exception as e:
             print(f"[!] {e}")
-            print("[!] النشر على يوتيوب فشل، لن يتم الإرسال أو تسجيل المقطع (سيُعاد المحاولة في التشغيل القادم).")
-            return 1
+            print("[!] النشر على يوتيوب فشل، هنبعت الفيديو على تليجرام بردو.")
+            yt_note = ("⚠️ لم يتم النشر على يوتيوب: " + str(e).replace("فشل النشر على يوتيوب: ", ""))[:450]
     else:
         missing = [n for n, v in (("YOUTUBE_CLIENT_ID", YT_CLIENT_ID), ("YOUTUBE_CLIENT_SECRET", YT_CLIENT_SECRET),
                                   ("YOUTUBE_REFRESH_TOKEN", YT_REFRESH_TOKEN)) if not v]
         print(f"[!] النشر على يوتيوب متخطّى لأن الـ Secrets دي فاضية أو مش متسمّية صح: {', '.join(missing)}")
+        yt_note = "⚠️ النشر على يوتيوب متخطّى (Secrets ناقصة)"
 
-    tg_ok = send_to_telegram(clip, extra=yt_url or "")
+    tg_ok = send_to_telegram(clip, extra=yt_url or yt_note)
 
-    delivered = bool(yt_url) if YT_ENABLED else tg_ok
-    if delivered:
+    if yt_url or tg_ok:
         mark_clip_done(conn, clip["surah"], clip["start"], clip["end"], reciter_key, clip["duration"])
-        print("[✓] تم تسجيل المقطع كمنتهٍ.")
+        print("[✓] تم تسجيل المقطع كمنتهٍ." + ("" if yt_url else " (اتبعت على تليجرام بس)"))
         return 0
-    print("[!] لم يكتمل التسليم، لن يتم تسجيل المقطع (سيُعاد المحاولة في التشغيل القادم).")
+    print("[!] لا يوتيوب ولا تليجرام اشتغلوا، لن يتم تسجيل المقطع (سيُعاد المحاولة في التشغيل القادم).")
     return 1
 
 
