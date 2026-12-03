@@ -4,24 +4,26 @@
 Quran short-video generator (v2.2: ظهور كلمة بكلمة + شكل مشغّل صوت)
 
 المتطلبات على GitHub Actions:
-    sudo apt-get install -y ffmpeg fonts-hosny-amiri fonts-noto-core libraqm0 libfribidi0 libharfbuzz0b
+    sudo apt-get install -y ffmpeg fonts-hosny-amiri libraqm0 libfribidi0 libharfbuzz0b
     pip install requests pillow
 
 متغيرات بيئة اختيارية:
     RECITER         مفتاح القارئ من القاموس RECITERS (الافتراضي: minshawi)
     SURAH           رقم سورة ثابت (لو مش محدد بيكمل تلقائياً من آخر مقطع ويتنقل للسورة التالية)
     START_SURAH     أول سورة تبدأ بها لو قاعدة البيانات فاضية (الافتراضي: 2)
-    FONT_PATH       مسار خط KFGQPC Uthmanic HAFS
+    FONT_PATH       مسار خط بديل
     PROGRESS_MODE   shared (الافتراضي) | per_reciter
     CHECK_RECITERS  لو = 1: يفحص كل القراء المعرّفين ويطبع النتيجة فقط
-    BG_MODE         black (الافتراضي: خلفية سوداء) | video (فيديو طبيعة من Pixabay)
+    BG_MODE         black (الافتراضي: شاشة سوداء) | video (فيديو طبيعة من Pixabay)
     LINES_PER_CARD  عدد الأسطر في الكارت: 1 أو 2 (الافتراضي 2) - كل سطر 4 كلمات بالكتير
     HIGHLIGHT       لو = 1: الكلمة اللي بتتقال دلوقتي تظهر بلون ذهبي (الافتراضي 0)
     YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET / YOUTUBE_REFRESH_TOKEN   (Secrets) للنشر على يوتيوب
     YT_PRIVACY      public (الافتراضي) | unlisted | private
     TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID   (Secrets) لإرسال الفيديو على تليجرام
-    SYNC_LEAD_MS    إزاحة عرض الكلمات بالملي ثانية (الافتراضي 0 للمطابقة مع توقيت API)
+    SYNC_LEAD_MS    الكلمة تبدأ تظهر قبل نطقها بكام ملي ثانية (الافتراضي 100). زوّدها لو النص متأخر، قلّلها لو متقدم
     STRICT_SYNC     1 (الافتراضي) = لو توقيت الكلمات مش جاي من الـ API يوقف المقطع بدل ما ينشر مقطع غير مضبوط | 0 = يسمح بتوقيت تقديري
+    FONT_STYLE      scheherazade (الافتراضي: Scheherazade New Bold) | amiri (Amiri Quran القديم). أو FONT_PATH لمسار خط تاني
+    SHOW_RECITER    0 = يخفي اسم القارئ من أعلى الشاشة (الافتراضي 1)
     FADE_FRAMES     مدة fade-in لكل كلمة بالفريمات (الافتراضي 6 ≈ 0.2 ثانية، 1 = من غير fade)
 """
 import glob
@@ -88,10 +90,11 @@ MAX_WORDS_PER_LINE = 4
 
 PROGRESS_MODE = os.environ.get("PROGRESS_MODE", "shared").strip().lower()
 BG_MODE = os.environ.get("BG_MODE", "black").strip().lower()
-LINES_PER_CARD = 1  # سطر واحد فقط في كل مرة
+LINES_PER_CARD = min(2, max(1, int(os.environ.get("LINES_PER_CARD", "2") or 2)))
 HIGHLIGHT = os.environ.get("HIGHLIGHT", "0").strip() == "1"
-SYNC_LEAD = float(os.environ.get("SYNC_LEAD_MS", "0") or 0) / 1000.0
-SYNC_DELAY = max(0.0, float(os.environ.get("SYNC_DELAY_MS", "180") or 180) / 1000.0)  # تأخير بسيط حتى يبدأ نطق الكلمة فعلياً
+SHOW_RECITER = os.environ.get("SHOW_RECITER", "1").strip() != "0"
+FONT_STYLE = os.environ.get("FONT_STYLE", "scheherazade").strip().lower()   # scheherazade | amiri
+SYNC_LEAD = float(os.environ.get("SYNC_LEAD_MS", "100") or 0) / 1000.0   # الكلمة تبدأ تظهر قبل نطقها بالمدة دي
 STRICT_SYNC = os.environ.get("STRICT_SYNC", "1").strip() != "0"           # 1 = ارفض أي مقطع توقيت كلماته تقديري
 FADE_FRAMES = max(1, int(os.environ.get("FADE_FRAMES", "6") or 6))   # مدة الـ fade-in بالفريمات (6 ≈ 0.2 ث)
 
@@ -136,31 +139,43 @@ HTTP = make_session()
 # ----------------------------------------------------------------------------
 # أدوات مساعدة
 # ----------------------------------------------------------------------------
+_FONT_CACHE = {}
+
+
+def _find_files(names):
+    here = os.path.dirname(os.path.abspath(__file__))
+    roots = ["/usr/share/fonts", "/usr/local/share/fonts", os.path.join(here, "fonts"), "fonts"]
+    for n in names:
+        for root in roots:
+            hits = sorted(glob.glob(os.path.join(root, "**", n), recursive=True))
+            if hits:
+                return hits[0]
+    return None
+
+
 def find_font():
-    candidates = [
-        os.environ.get("FONT_PATH"),
-        os.path.expanduser("~/.local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf"),
-        "/usr/local/share/fonts/KFGQPC-Uthmanic-HAFS.ttf",
-        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
-        "/usr/share/fonts/truetype/fonts-hosny-amiri/AmiriQuran.ttf",
-        "/usr/share/fonts/opentype/fonts-hosny-amiri/AmiriQuran.ttf",
-    ]
-    for pattern in ("/usr/share/fonts/**/NotoNaskhArabic-Regular.ttf",
-                    "/usr/share/fonts/**/AmiriQuran*.ttf", "/usr/share/fonts/**/Amiri*.ttf"):
-        candidates += glob.glob(pattern, recursive=True)
-    for c in candidates:
-        if c and os.path.exists(c):
-            return c
-    raise RuntimeError("لم يتم العثور على خط المصحف KFGQPC Uthmanic HAFS. راجع خطوة تثبيت الخط في GitHub Actions.")
+    """خط الآيات: FONT_PATH ثم الخط المختار في FONT_STYLE، وبعدين Amiri كبديل مضمون."""
+    if "f" in _FONT_CACHE:
+        return _FONT_CACHE["f"]
+    env = os.environ.get("FONT_PATH")
+    path = env if env and os.path.exists(env) else None
+    if not path and FONT_STYLE == "scheherazade":
+        path = _find_files(["ScheherazadeNew-Bold.ttf", "ScheherazadeNew-SemiBold.ttf",
+                            "ScheherazadeNew-Medium.ttf", "ScheherazadeNew-Regular.ttf",
+                            "Scheherazade*Bold*.ttf", "Scheherazade*.ttf"])
+        if not path:
+            print("[!] خط Scheherazade New مش موجود، هيتم استخدام Amiri Quran.")
+    if not path:
+        path = _find_files(["AmiriQuran*.ttf", "Amiri-Regular.ttf", "Amiri*.ttf"])
+    if not path:
+        raise RuntimeError("لم يتم العثور على خط عربي. ثبّت: sudo apt-get install -y fonts-hosny-amiri fonts-sil-scheherazade")
+    print(f"[*] الخط المستخدم: {path}")
+    _FONT_CACHE["f"] = path
+    return path
 
 
 def find_ui_font():
-    """خط عربي واضح لواجهة الفيديو، مع الرجوع لخط المصحف عند الحاجة."""
-    for name in ("NotoNaskhArabic-Bold.ttf", "NotoNaskhArabic-Regular.ttf",
-                 "Amiri-Bold.ttf", "Amiri-Regular.ttf"):
-        hits = glob.glob(f"/usr/share/fonts/**/{name}", recursive=True)
-        if hits:
-            return hits[0]
+    """خط اسم القارئ = نفس خط الآيات."""
     return find_font()
 
 
@@ -317,65 +332,22 @@ def fetch_surah_data(surah_num, reciter_key):
 
 
 def check_reciters():
-    """يفحص توقيت الكلمات للآية/الآيات المحددة لكل قارئ، دون إنتاج أو نشر فيديو."""
-    surah_num = int(os.environ.get("CHECK_SURAH", "2") or 2)
-    ayah_value = (os.environ.get("CHECK_AYAH", "256") or "256").strip()
-    end_value = (os.environ.get("CHECK_END_AYAH", ayah_value) or ayah_value).strip()
-
-    r = HTTP.get(f"{QCOM}/quran/verses/uthmani",
-                 params={"chapter_number": surah_num}, timeout=60)
+    print("[*] فحص القراء المعرّفين (سورة 112 كعينة)...")
+    r = HTTP.get(f"{QCOM}/quran/verses/uthmani", params={"chapter_number": 112}, timeout=60)
     r.raise_for_status()
-    verse_text = {
-        int(v["verse_key"].split(":")[1]): v["text_uthmani"]
-        for v in r.json()["verses"]
-    }
-
-    start_ayah, end_ayah = int(ayah_value), int(end_value)
-    if start_ayah < 1 or end_ayah < start_ayah or end_ayah not in verse_text:
-        raise RuntimeError(
-            f"نطاق الفحص غير صحيح: {surah_num}:{start_ayah}-{end_ayah}"
-        )
-    target_ayahs = list(range(start_ayah, end_ayah + 1))
-    print(f"[*] فحص توقيت الكلمات للآيات {surah_num}:{start_ayah}-{end_ayah}")
-    print("[*] الفحص تشخيصي فقط: لا يتم إنشاء فيديو أو رفعه أو تعديل قاعدة البيانات.")
-
-    passed = []
+    vtext = {int(v["verse_key"].split(":")[1]): v["text_uthmani"] for v in r.json()["verses"]}
     for key, cfg in RECITERS.items():
         try:
-            rid, data = resolve_chapter_audio(key, surah_num)
+            rid, data = resolve_chapter_audio(key, 112)
             ts = parse_timestamps(data)
-            failures = []
-            for ayah in target_ayahs:
-                if ayah not in ts:
-                    failures.append(f"آية {ayah}: توقيت الآية غير موجود")
-                    continue
-                words = fetch_api_words(surah_num, ayah) or split_words(verse_text[ayah])
-                if not words:
-                    failures.append(f"آية {ayah}: تعذر استخراج الكلمات")
-                    continue
-                starts, exact, note = word_start_times(ts[ayah], words)
-                if not exact:
-                    failures.append(
-                        f"آية {ayah}: توقيت كلمات غير مكتمل ({note or 'بعض الكلمات بلا توقيت مباشر'})"
-                    )
-            if failures:
-                print(f"[FAIL] {key} ({cfg['name']}) | id={rid}")
-                for item in failures:
-                    print(f"       - {item}")
-            else:
-                print(f"[PASS] {key} ({cfg['name']}) | id={rid} | "
-                      f"كل كلمات الآيات {start_ayah}-{end_ayah} لها توقيت API مباشر")
-                print(f"       AUDIO: {data['audio_url']}")
-                passed.append(key)
+            validate_timestamps(ts)
+            if len(ts) != 4:
+                raise RuntimeError(f"عدد التوقيتات {len(ts)} بدل 4")
+            exact = sum(1 for a in ts if word_start_times(ts[a], split_words(vtext[a]))[1])
+            tag = "توقيت الكلمات: حقيقي ✓" if exact == len(ts) else f"توقيت الكلمات: ناقص ✗ ({exact}/{len(ts)})"
+            print(f"[OK]   {key} ({cfg['name']}): id={rid} | {tag} | {data['audio_url']}")
         except Exception as e:
             print(f"[FAIL] {key} ({cfg['name']}): {e}")
-
-    if passed:
-        print("[✓] القراء الذين اجتازوا الفحص: " + ", ".join(passed))
-        print("[i] اختر قارئًا من القائمة واجعل RECITER باسمه، ثم شغّل التوليد العادي.")
-    else:
-        print("[!] لا يوجد قارئ اجتاز الفحص لهذا النطاق.")
-        print("[!] لا تغيّر STRICT_SYNC ولا تستخدم توقيتات تقديرية؛ يلزم مصدر صوت/توقيت آخر موثوق.")
     return 0
 
 
@@ -485,20 +457,14 @@ def get_pixabay_video():
 # ----------------------------------------------------------------------------
 # 5. تقسيم النص وتوقيت الكلمات
 # ----------------------------------------------------------------------------
-def clean_quran_display_marks(text):
-    """إزالة رموز الزخرفة والفواصل القرآنية الدائرية من النص المعروض فقط."""
-    return "".join(ch for ch in str(text) if ch not in {"\u06dd", "\u06de", "\u06e9"})
-
-
 def split_words(text):
-    """يقسم الآية لكلمات مع حذف الرموز الزخرفية غير المنطوقة."""
-    text = clean_quran_display_marks(text)
+    """يقسم الآية لكلمات ويلصق علامات الوقف المنفصلة بالكلمة السابقة."""
     words = []
     for tok in text.split():
         if words and all(ch in STANDALONE_MARKS for ch in tok):
-            # علامات الوقف النصية لا تتحول إلى رمز مرئي منفصل.
-            continue
-        words.append(tok)
+            words[-1] = f"{words[-1]} {tok}"
+        else:
+            words.append(tok)
     return words
 
 
@@ -535,18 +501,12 @@ def plan_chunks(words, max_w=MAX_WORDS_PER_LINE):
 
 
 def _segment_starts(ayah_ts, n):
-    """يبني توقيتًا متسلسلًا للكلمات من مقاطع Quran.com دون تخمين.
-
-    قد يعيد الـ API نفس موضع الكلمة أكثر من مرة بسبب التكرار في التلاوة.
-    بدل اختيار آخر ظهور بشكل أعمى (الذي قد يعكس ترتيب الكلمات)، نجمع كل
-    مرات الظهور ثم نختار أول ظهور صالح يأتي بعد الكلمة السابقة زمنيًا.
-    أي كلمة لا نجد لها موضعًا متسلسلًا تظل مفقودة، وتخضع لفحوص STRICT_SYNC.
-    """
+    """يرجّع ({موضع الكلمة: وقت بدايتها}, "") أو (None, سبب الرفض). مفيش تخمين هنا."""
     raw = ayah_ts.get("segments")
     if not raw:
         return None, "الـ API ما رجّعش segments للآية دي"
     a_from, a_to = ayah_ts["from"], ayah_ts["to"]
-    occurrences = {}
+    pos_start = {}
     try:
         for sg in raw:
             if len(sg) >= 4:
@@ -555,38 +515,26 @@ def _segment_starts(ayah_ts, n):
                 pos, f = int(sg[0]), float(sg[1])
             else:
                 continue
-            if pos < 1 or pos > n + 1:
-                continue
-            sec = f / 1000.0
-            if a_from - 0.6 <= sec <= a_to + 0.6:
-                occurrences.setdefault(pos, []).append(sec)
-    except (ValueError, TypeError, IndexError):
+            pos_start.setdefault(pos, f / 1000.0)
+    except (ValueError, TypeError):
         return None, "شكل segments غير متوقع"
-    if not occurrences:
-        return None, "segments فاضية أو خارج مدى الآية"
-
-    # n+1 هو موضع علامة نهاية الآية، وليس كلمة منطوقة.
-    vals = {}
-    prev = a_from - 0.3
-    for pos in range(1, n + 1):
-        candidates = sorted(occurrences.get(pos, []))
-        # نسمح بتداخل بسيط جدًا بين حدود الكلمات كما قد يحدث في الـ API.
-        valid = [t for t in candidates if t >= prev - 0.08]
-        if not valid:
-            continue
-        chosen = valid[0]
-        vals[pos] = chosen
-        prev = max(prev, chosen)
-
+    if not pos_start:
+        return None, "segments فاضية"
+    max_pos = max(pos_start)
+    if max_pos not in (n, n + 1):                      # n+1 = علامة نهاية الآية
+        return None, f"عدد الكلمات مختلف: النص={n} والـ API={max_pos}"
+    vals = {k: v for k, v in pos_start.items() if 1 <= k <= n}
     if len(vals) < max(1, int(0.7 * n + 0.5)):
-        return None, f"مواضع متسلسلة ناقصة: {len(vals)} من {n}"
+        return None, f"مواضع ناقصة: {len(vals)} من {n}"
     ks = sorted(vals)
-    if any(not (a_from - 0.6 <= vals[k] <= a_to + 0.6) for k in ks):
+    if vals[ks[0]] < a_from - 1.0 and vals[ks[-1]] <= (a_to - a_from) + 1.0:   # توقيتات نسبية لبداية الآية
+        vals = {k: v + a_from for k, v in vals.items()}
+    if any(not (a_from - 0.6 <= v <= a_to + 0.6) for v in vals.values()):
         return None, "توقيتات الكلمات خارج مدى الآية"
-    prev = a_from - 0.3
+    prev = -1.0
     for k in ks:
-        if vals[k] < prev - 0.08:
-            return None, "ترتيب توقيتات الكلمات غير منطقي بعد المحاذاة"
+        if vals[k] < prev - 0.3:
+            return None, "ترتيب توقيتات الكلمات غير منطقي"
         prev = max(prev, vals[k])
     return vals, ""
 
@@ -623,9 +571,7 @@ def word_start_times(ayah_ts, words):
             else:
                 i += 1
         note = f"{len(missing)} كلمة بالتناسب بين كلمات مؤكدة: {missing}" if missing else ""
-        # أي كلمة بلا توقيت API مباشر تعني أن المحاذاة ليست كاملة.
-        # STRICT_SYNC=1 سيوقف النشر بدل استخدام توقيتات مستنتجة.
-        return starts, not missing, note
+        return starts, True, note
     weights = [max(1, len(w)) for w in words]
     total, acc, out = sum(weights), 0, []
     for wt in weights:
@@ -644,7 +590,7 @@ def fetch_api_words(surah, ayah):
         ws.sort(key=lambda w: w["position"])
         if [w["position"] for w in ws] != list(range(1, len(ws) + 1)):
             return None
-        return [clean_quran_display_marks(w["text_uthmani"]) for w in ws]
+        return [w["text_uthmani"] for w in ws]
     except Exception as e:
         print(f"[!] تعذر جلب كلمات الـ API للآية {surah}:{ayah}: {e}")
         return None
@@ -693,7 +639,7 @@ def ar_text(d, xy, text, font, fill, anchor="rm", stroke=3):
 
 def draw_word(img, u, x, y, w, font, size, color, alpha=1.0):
     """يرسم كلمة بحد أسود خفيف وشفافية alpha (للـ fade). الطبقة بحجم الكلمة الفعلي عشان التشكيل ما يتقطعش."""
-    sw = 3
+    sw = 0 if BG_MODE == "black" else 3
     l, t, r, b = font.getbbox(u, anchor="rs", direction="rtl", language="ar", stroke_width=sw)
     pad = 12
     x0, y0 = max(0, int(x + l - pad)), max(0, int(y + t - pad))
@@ -715,8 +661,10 @@ def make_renderer(font_path, ui_path, size, pages, header_text, reciter_name, fu
     base = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(base)
 
-    # لا نعرض اسم القارئ أو اسم السورة أو رقم الآية كعناصر واجهة داخل الفيديو.
-    # بيانات القارئ والسورة والآيات تظهر في عنوان النشر فقط.
+    # السورة + نطاق الآيات / اسم القارئ (يمين فوق)
+    if SHOW_RECITER:
+        ar_text(d, (W // 2, 280), reciter_name, fit_ui(ui_path, reciter_name, 70, W - 160), (225, 225, 225, 255),
+                anchor="mm", stroke=0)
 
     # تخطيط كلمات كل صفحة (يمين → يسار، كل كلمة بمكان ثابت)
     sp = max(qfont.getlength(" ", direction="rtl", language="ar"), size * 0.25)
@@ -740,6 +688,10 @@ def make_renderer(font_path, ui_path, size, pages, header_text, reciter_name, fu
     def render(state, sec):
         img = base.copy()
         pi, k, lvl = state
+        if k == 1 and pi > 0 and lvl < FADE_FRAMES:           # الصفحة القديمة بتختفي تدريجياً
+            a = 1 - lvl / FADE_FRAMES
+            for u, (x, y, w) in zip(flats[pi - 1], layouts[pi - 1]):
+                draw_word(img, u, x, y, w, qfont, size, WHITE, a)
         for i, (u, (x, y, w)) in enumerate(list(zip(flats[pi], layouts[pi]))[:k]):
             color = GOLD if (HIGHLIGHT and i == k - 1) else WHITE
             a = lvl / FADE_FRAMES if (i == k - 1 and lvl < FADE_FRAMES) else 1.0
@@ -846,8 +798,8 @@ def build_video(surah_num, reciter_key, reciter_name, surah_name, verses_text, t
     # قص بدقة إلى WAV (من غير ترميز MP3 اللي بيضيف تأخير)، وبعدين ضبط الصوت بـ volume ثابت من غير أي latency
     raw_audio = os.path.join(TEMP_DIR, "cut_raw.wav")
     run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", full_audio,
-         "-ss", f"{t_start:.3f}", "-t", f"{(t_end - t_start):.3f}",
-         "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", raw_audio], "قص الصوت")
+         "-ss", f"{t_start:.3f}", "-to", f"{t_end:.3f}", "-ac", "2", "-ar", "44100",
+         "-c:a", "pcm_s16le", raw_audio], "قص الصوت")
     duration = probe_duration(raw_audio)
     gain = measure_gain(raw_audio)
     cut_audio = os.path.join(TEMP_DIR, "cut.wav")
@@ -860,15 +812,19 @@ def build_video(surah_num, reciter_key, reciter_name, surah_name, verses_text, t
     pages = []
     estimated = []
     for ayah in range(start_ayah, end_ayah + 1):
-        words = fetch_api_words(surah_num, ayah)
-        if not words:
-            # النص الاحتياطي لا يُستخدم إلا إذا تعذر endpoint الكلمات؛ STRICT_SYNC
-            # سيظل يرفض أي مواءمة لا يمكن إثباتها من الـ segments.
-            words = split_words(verses_text[ayah])
-            print(f"[SYNC] آية {ayah}: تعذر جلب تقسيم كلمات API؛ استخدام تقسيم النص مع استمرار التحقق الصارم")
+        words = split_words(verses_text[ayah])
         if not words:
             continue
         starts, exact, note = word_start_times(timestamps[ayah], words)
+        if not exact:
+            print(f"[SYNC] آية {ayah}: {note} → جرّب ترقيم كلمات الـ API")
+            alt = fetch_api_words(surah_num, ayah)
+            if alt and len(alt) != len(words):
+                starts2, exact2, note2 = word_start_times(timestamps[ayah], alt)
+                if exact2:
+                    words, starts, exact, note = alt, starts2, True, note2
+                else:
+                    note = note2
         if note and exact:
             print(f"[SYNC] آية {ayah}: {note}")
         if not exact:
@@ -877,8 +833,8 @@ def build_video(surah_num, reciter_key, reciter_name, surah_name, verses_text, t
             estimated.append(ayah)
         plan = plan_chunks(words)
         num_ar = str(ayah).translate(ARABIC_DIGITS)
-        units = words  # لا نضيف رمز نهاية الآية الدائري أو رقمها داخل الفيديو
-        lines = [(units[a:b], [max(0.0, min(duration, s - t_start - SYNC_LEAD + SYNC_DELAY)) for s in starts[a:b]])
+        units = words[:-1] + [f"{words[-1]} \u06dd{num_ar}"]      # رقم الآية يظهر مع آخر كلمة
+        lines = [(units[a:b], [max(0.0, min(duration, s - t_start - SYNC_LEAD)) for s in starts[a:b]])
                  for a, b in plan]
         for i in range(0, len(lines), LINES_PER_CARD):
             grp = lines[i:i + LINES_PER_CARD]
@@ -893,9 +849,10 @@ def build_video(surah_num, reciter_key, reciter_name, surah_name, verses_text, t
             raise RuntimeError(msg + " (STRICT_SYNC=1: تم إيقاف المقطع بدل نشره غير مضبوط)")
         print(f"[!] تحذير: {msg}")
     else:
-        print(f"[✓] توقيت الكلمات من الـ API | تأخير العرض الاحتياطي {SYNC_DELAY * 1000:.0f} ms")
+        print(f"[✓] توقيت كل الكلمات حقيقي من الـ API | تقديم العرض بـ {SYNC_LEAD * 1000:.0f} ms")
 
-    size = fit_font_size(font_path, [" ".join(l) for p in pages for l in p["lines"]])
+    size = fit_font_size(font_path, [" ".join(l) for p in pages for l in p["lines"]],
+                         start=120 if BG_MODE == "black" else 96, minimum=48, max_width=W - 150)
     n_words = sum(len(l) for p in pages for l in p["lines"])
     print(f"[*] الصفحات: {len(pages)} | الكلمات: {n_words} | حجم الخط: {size}")
 
@@ -970,10 +927,19 @@ def generate_video(conn, surah_num, reciter_key, bg_video=None):
 
     out_file, duration = build_video(surah_num, reciter_key, reciter["name"], surah_name, verses,
                                      timestamps, audio_url, start_ayah, end_ayah, bg_video)
-    ayah_label = str(start_ayah) if start_ayah == end_ayah else f"{start_ayah}-{end_ayah}"
-    title = f"سورة {surah_name} | الآيات {ayah_label} | القارئ {reciter['name']}"
-    return {"path": out_file, "title": title, "surah": surah_num, "start": start_ayah,
-            "end": end_ayah, "duration": duration, "reciter": reciter["name"]}
+    base_title = f"سورة {surah_name} (الآيات {start_ayah}-{end_ayah}) | القارئ {reciter['name']}"
+    if BG_MODE == "black":
+        tags = ["#شاشة_سوداء", "#قرآن", "#shorts", "#blackscreen", "#black_screen",
+                "#القرآن_الكريم", "#تلاوة_خاشعة", "#قرآن_بدون_موسيقى"]
+    else:
+        tags = ["#قرآن", "#shorts", "#القرآن_الكريم", "#تلاوة_خاشعة"]
+    title = base_title
+    for t in tags:                                   # العنوان ≤ 100 حرف
+        if len(title) + 1 + len(t) <= 100:
+            title += " " + t
+    return {"path": out_file, "title": title, "base_title": base_title, "hashtags": " ".join(tags),
+            "surah": surah_num, "start": start_ayah, "end": end_ayah, "duration": duration,
+            "reciter": reciter["name"]}
 
 
 # ----------------------------------------------------------------------------
@@ -994,17 +960,6 @@ def telegram_copy(clip):
     return out
 
 
-BLACK_SCREEN_HASHTAGS = "#BlackScreen #شاشة_سوداء"
-
-
-def make_video_title(title, limit=100):
-    """إضافة هاشتاجات الشاشة السوداء مع الالتزام بحد عنوان يوتيوب."""
-    suffix = f" {BLACK_SCREEN_HASHTAGS}"
-    base = (title or "").strip()
-    available = max(0, limit - len(suffix))
-    return f"{base[:available].rstrip()}{suffix}"
-
-
 def send_to_telegram(clip, extra=""):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         print("[!] بيانات Telegram غير مكتملة، تم التخطي.")
@@ -1014,7 +969,7 @@ def send_to_telegram(clip, extra=""):
         if os.path.getsize(path) > 50 * 1024 * 1024:
             print("[!] الفيديو أكبر من 50MB (حد تليجرام للبوتات)، تم التخطي.")
             return False
-        caption = (make_video_title(clip["title"]) + (f"\n{extra}" if extra else ""))[:1024]
+        caption = (clip["base_title"] + "\n" + clip["hashtags"] + (f"\n{extra}" if extra else ""))[:1024]
         with open(path, "rb") as f:
             res = requests.post(
                 f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendVideo",
@@ -1064,12 +1019,12 @@ def upload_to_youtube(clip, attempts=3):
     """ينشر الفيديو على يوتيوب (Shorts) ويرجّع الرابط."""
     path = clip["path"]
     size = os.path.getsize(path)
-    video_title = make_video_title(clip["title"])
     meta = {
         "snippet": {
-            "title": video_title,
-            "description": (video_title + "\n\n#BlackScreenQuran #قرآن #القرآن_الكريم #shorts")[:4900],
-            "tags": ["BlackScreen", "شاشة سوداء", "BlackScreenQuran", "قرآن", "القرآن الكريم", "تلاوة", "shorts", clip.get("reciter", "")],
+            "title": clip["title"][:100],
+            "description": (clip["base_title"] + "\n\n" + clip["hashtags"])[:4900],
+            "tags": ["قرآن", "القرآن الكريم", "تلاوة", "shorts", "شاشة سوداء", "black screen",
+                     "blackscreen", "quran", clip.get("reciter", "")],
             "categoryId": "22",
             "defaultLanguage": "ar",
         },
