@@ -71,7 +71,7 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libraqm0 libraqm-dev libfribidi0 libfribidi-dev libharfbuzz0b fontconfig
+          sudo apt-get install -y ffmpeg libraqm0 libraqm-dev libfribidi0 libfribidi-dev libharfbuzz0b fontconfig fonts-hosny-amiri fonts-dejavu-core
 
       - name: Install Python Packages
         run: |
@@ -115,10 +115,6 @@ jobs:
       - name: Run Clip Generator & Publish
         env:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
-          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
-          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-          YT_PRIVACY: ${{ inputs.privacy || vars.YT_PRIVACY || 'public' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           RECITER: ${{ inputs.reciter || vars.DEFAULT_RECITER || 'minshawi' }}
@@ -131,6 +127,7 @@ jobs:
           SYNC_LEAD_MS: '0'
           STRICT_SYNC: '1'
           MAX_ESTIMATED_WORDS: '6'
+          PUBLISH_YOUTUBE: '0'
           CHECK_RECITERS: ${{ inputs.check_reciters && '1' || '0' }}
           CHECK_SURAH: '2'
           CHECK_AYAH: '256'
