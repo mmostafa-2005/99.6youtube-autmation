@@ -99,7 +99,7 @@ SYNC_LEAD = float(os.environ.get("SYNC_LEAD_MS", "0") or 0) / 1000.0   # موج�
 STRICT_SYNC = os.environ.get("STRICT_SYNC", "1").strip() != "0"           # 1 = ارفض أي مقطع توقيت كلماته تقديري
 MAX_ESTIMATED_WORDS = max(0, int(os.environ.get("MAX_ESTIMATED_WORDS", "6") or 6))  # أقصى عدد كلمات تُستنتج بين كلمات مؤكدة وتُعتبر مقبولة
 FADE_FRAMES = max(1, int(os.environ.get("FADE_FRAMES", "6") or 6))   # مدة الـ fade-in بالفريمات (6 ≈ 0.2 ث) مع حركة طلوع خفيفة
-TOP_TAGS = os.environ.get("TOP_TAGS", "#قرآن_كريم   #شاشة_سوداء").strip()   # الهاشتاجات اللي فوق الفيديو (فاضي = بدون)
+TOP_TAGS = os.environ.get("TOP_TAGS", "").strip()   # هاشتاجات تتكتب جوه الفيديو (الافتراضي فاضي: الهاشتاجات في العنوان بس)
 GLOW = os.environ.get("GLOW", "1").strip() != "0"                          # توهج ناعم ورا الكلمات
 PUBLISH_YOUTUBE = os.environ.get("PUBLISH_YOUTUBE", "0").strip() == "1"    # الافتراضي: تليجرام فقط
 
@@ -1105,10 +1105,10 @@ def generate_video(conn, surah_num, reciter_key, bg_video=None):
                                      timestamps, audio_url, start_ayah, end_ayah, bg_video)
     base_title = f"سورة {surah_name} (الآيات {start_ayah}-{end_ayah}) | القارئ {reciter['name']}"
     if BG_MODE == "black":
-        tags = ["#شاشة_سوداء", "#قرآن", "#shorts", "#blackscreen", "#black_screen",
+        tags = ["#قرآن_كريم", "#شاشة_سوداء", "#قرآن", "#shorts", "#blackscreen", "#black_screen",
                 "#القرآن_الكريم", "#تلاوة_خاشعة", "#قرآن_بدون_موسيقى"]
     else:
-        tags = ["#قرآن", "#shorts", "#القرآن_الكريم", "#تلاوة_خاشعة"]
+        tags = ["#قرآن_كريم", "#قرآن", "#shorts", "#القرآن_الكريم", "#تلاوة_خاشعة"]
     title = base_title
     for t in tags:                                   # العنوان ≤ 100 حرف
         if len(title) + 1 + len(t) <= 100:
