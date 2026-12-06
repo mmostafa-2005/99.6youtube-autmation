@@ -98,7 +98,10 @@ FONT_STYLE = os.environ.get("FONT_STYLE", "kfgqpc").strip().lower()   # kfgqpc |
 SYNC_LEAD = float(os.environ.get("SYNC_LEAD_MS", "0") or 0) / 1000.0   # موجب = الكلمة تظهر بدري شوية، سالب = متأخر (الافتراضي 0 = بالظبط على توقيت الـ API)
 STRICT_SYNC = os.environ.get("STRICT_SYNC", "1").strip() != "0"           # 1 = ارفض أي مقطع توقيت كلماته تقديري
 MAX_ESTIMATED_WORDS = max(0, int(os.environ.get("MAX_ESTIMATED_WORDS", "6") or 6))  # أقصى عدد كلمات تُستنتج بين كلمات مؤكدة وتُعتبر مقبولة
-FADE_FRAMES = max(1, int(os.environ.get("FADE_FRAMES", "4") or 4))   # مدة الـ fade-in بالفريمات (4 ≈ 0.13 ث)
+FADE_FRAMES = max(1, int(os.environ.get("FADE_FRAMES", "6") or 6))   # مدة الـ fade-in بالفريمات (6 ≈ 0.2 ث) مع حركة طلوع خفيفة
+TOP_TAGS = os.environ.get("TOP_TAGS", "#قرآن_كريم   #شاشة_سوداء").strip()   # الهاشتاجات اللي فوق الفيديو (فاضي = بدون)
+GLOW = os.environ.get("GLOW", "1").strip() != "0"                          # توهج ناعم ورا الكلمات
+PUBLISH_YOUTUBE = os.environ.get("PUBLISH_YOUTUBE", "0").strip() == "1"    # الافتراضي: تليجرام فقط
 
 MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024
 TELEGRAM_LIMIT_BYTES = 48 * 1024 * 1024
@@ -107,7 +110,7 @@ YT_CLIENT_ID = os.environ.get("YOUTUBE_CLIENT_ID", "").strip()
 YT_CLIENT_SECRET = os.environ.get("YOUTUBE_CLIENT_SECRET", "").strip()
 YT_REFRESH_TOKEN = os.environ.get("YOUTUBE_REFRESH_TOKEN", "").strip()
 YT_PRIVACY = os.environ.get("YT_PRIVACY", "public").strip().lower()      # public | unlisted | private
-YT_ENABLED = bool(YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN)
+YT_ENABLED = PUBLISH_YOUTUBE and bool(YT_CLIENT_ID and YT_CLIENT_SECRET and YT_REFRESH_TOKEN)
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
@@ -116,7 +119,7 @@ STANDALONE_MARKS = set(STOP_MARKS)
 PHRASE_BREAK_MARKS = set("\u06d7\u06d8\u06da\u06db")
 
 # ألوان واجهة المشغّل
-WHITE = (255, 255, 255, 255)
+WHITE = (252, 248, 238, 255)   # أبيض دافي (عاجي) أريح للعين على الأسود
 GOLD = (255, 215, 90, 255)
 GREY = (150, 150, 150, 255)
 RING = (85, 85, 85, 255)
@@ -767,13 +770,40 @@ def ar_text(d, xy, text, font, fill, anchor="rm", stroke=3):
            stroke_width=stroke, stroke_fill=(0, 0, 0, 210))
 
 
+def find_tag_font():
+    """خط الهاشتاجات: لازم يكون فيه # و _ وحروف عربية؛ وإلا نرجع لخط الآيات."""
+    if "t" in _FONT_CACHE:
+        return _FONT_CACHE["t"]
+    chosen = None
+    try:
+        from fontTools.ttLib import TTFont
+        for pat in (["Amiri-Regular.ttf", "Amiri*.ttf"], ["NotoNaskhArabic-Regular.ttf", "NotoNaskhArabic*.ttf"],
+                    ["DejaVuSans.ttf"]):
+            path = _find_files(pat)
+            if not path:
+                continue
+            cm = TTFont(path, lazy=True).getBestCmap()
+            if all(ord(c) in cm for c in "#_ق"):
+                chosen = path
+                break
+    except Exception:
+        chosen = None
+    _FONT_CACHE["t"] = chosen or find_font()
+    return _FONT_CACHE["t"]
+
+
 def draw_word(img, u, x, y, w, font, size, color, alpha=1.0):
     """يرسم كلمة بحد أسود خفيف وشفافية alpha (للـ fade). الطبقة بحجم الكلمة الفعلي عشان التشكيل ما يتقطعش."""
     sw = 0 if BG_MODE == "black" else 3
     l, t, r, b = font.getbbox(u, anchor="rs", direction="rtl", language="ar", stroke_width=sw)
-    pad = 12
+    pad = 40 if GLOW else 12
     x0, y0 = max(0, int(x + l - pad)), max(0, int(y + t - pad))
     x1, y1 = min(W, int(x + r + pad)), min(H, int(y + b + pad))
+    if GLOW and alpha > 0:
+        glow = Image.new("RGBA", (x1 - x0, y1 - y0), (255, 215, 130, 0))
+        ImageDraw.Draw(glow).text((x - x0, y - y0), u, font=font, fill=(255, 215, 130, int(120 * alpha)),
+                                  anchor="rs", direction="rtl", language="ar")
+        img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(9)), (x0, y0))
     layer = Image.new("RGBA", (x1 - x0, y1 - y0), color[:3] + (0,))
     ImageDraw.Draw(layer).text((x - x0, y - y0), u, font=font, fill=color[:3] + (int(255 * alpha),),
                                anchor="rs", direction="rtl", language="ar",
@@ -786,15 +816,28 @@ def make_renderer(font_path, ui_path, size, pages, header_text, reciter_name, fu
     qfont = load_font(font_path, size)
     line_h = int(size * 1.55)
 
-    cy = int(H * 0.54)                        # مركز الآيات (نص الشاشه أو أسفل شوية)
-
     base = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(base)
 
-    # السورة + نطاق الآيات / اسم القارئ (يمين فوق)
-    if SHOW_RECITER:
-        ar_text(d, (W // 2, 280), reciter_name, fit_ui(ui_path, reciter_name, 70, W - 160), (225, 225, 225, 255),
+    # الهاشتاجات فوق (قرآن كريم / شاشة سوداء) + خط ذهبي رفيع تحتها
+    if TOP_TAGS:
+        tag_path = find_tag_font()
+        ar_text(d, (W // 2, 250), TOP_TAGS, fit_ui(tag_path, TOP_TAGS, 64, W - 200), (214, 200, 160, 255),
                 anchor="mm", stroke=0)
+        d.line([(W // 2 - 90, 318), (W // 2 + 90, 318)], fill=(214, 175, 90, 200), width=3)
+    if SHOW_RECITER:
+        ar_text(d, (W // 2, 390), reciter_name, fit_ui(ui_path, reciter_name, 60, W - 160), (225, 225, 225, 255),
+                anchor="mm", stroke=0)
+
+    flats = [[u for line in pg["lines"] for u in line] for pg in pages]
+
+    # التوسيط الرأسي الحقيقي: بنقيس أعلى/أسفل الحروف والتشكيل فعلياً ونوسّط الكتلة على نص الشاشة بالظبط
+    top_min, bot_max = 0, 0
+    for fl in flats:
+        for u in fl:
+            _, t, _, bb = qfont.getbbox(u, anchor="rs", direction="rtl", language="ar")
+            top_min, bot_max = min(top_min, t), max(bot_max, bb)
+    base_y = H / 2 - (top_min + bot_max) / 2
 
     # تخطيط كلمات كل صفحة (يمين → يسار، كل كلمة بمكان ثابت)
     sp = max(qfont.getlength(" ", direction="rtl", language="ar"), size * 0.25)
@@ -806,22 +849,25 @@ def make_renderer(font_path, ui_path, size, pages, header_text, reciter_name, fu
             widths = [ar_len(qfont, u) for u in line]
             total = sum(widths) + sp * (len(widths) - 1)
             x = W / 2 + total / 2
-            yc = cy + (li - (n - 1) / 2) * line_h
+            yb = base_y + (li - (n - 1) / 2) * line_h
             pos = []
             for w in widths:
-                pos.append((x, yc + size * 0.28, w))
+                pos.append((x, yb, w))
                 x -= w + sp
             lay.append(pos)
         layouts.append([xy for line in lay for xy in line])
-    flats = [[u for line in pg["lines"] for u in line] for pg in pages]
 
     def render(state, sec):
         img = base.copy()
         pi, k, lvl = state
         for i, (u, (x, y, w)) in enumerate(list(zip(flats[pi], layouts[pi]))[:k]):
             color = GOLD if (HIGHLIGHT and i == k - 1) else WHITE
-            a = lvl / FADE_FRAMES if (i == k - 1 and lvl < FADE_FRAMES) else 1.0
-            draw_word(img, u, x, y, w, qfont, size, color, a)
+            a, dy = 1.0, 0.0
+            if i == k - 1 and lvl < FADE_FRAMES:
+                p = lvl / FADE_FRAMES
+                a = 1 - (1 - p) ** 2                  # ease-out: يظهر بسرعة وبعدين يهدى
+                dy = (1 - a) * 18                     # طلوع خفيف من تحت
+            draw_word(img, u, x, y + dy, w, qfont, size, color, a)
         return img.tobytes()
 
     return render
@@ -1236,26 +1282,24 @@ def main():
         return 0
 
     yt_url, yt_note = None, ""
-    if YT_ENABLED:
+    if YT_ENABLED:                       # بيشتغل بس لو PUBLISH_YOUTUBE=1
         try:
             yt_url = upload_to_youtube(clip)
         except Exception as e:
             print(f"[!] {e}")
-            print("[!] النشر على يوتيوب فشل، هنبعت الفيديو على تليجرام بردو.")
             yt_note = ("⚠️ لم يتم النشر على يوتيوب: " + str(e).replace("فشل النشر على يوتيوب: ", ""))[:450]
     else:
-        missing = [n for n, v in (("YOUTUBE_CLIENT_ID", YT_CLIENT_ID), ("YOUTUBE_CLIENT_SECRET", YT_CLIENT_SECRET),
-                                  ("YOUTUBE_REFRESH_TOKEN", YT_REFRESH_TOKEN)) if not v]
-        print(f"[!] النشر على يوتيوب متخطّى لأن الـ Secrets دي فاضية أو مش متسمّية صح: {', '.join(missing)}")
-        yt_note = "⚠️ النشر على يوتيوب متخطّى (Secrets ناقصة)"
+        print("[i] النشر على يوتيوب متوقف (تليجرام فقط).")
 
+    if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
+        print("[!] TELEGRAM_BOT_TOKEN أو TELEGRAM_CHAT_ID ناقص في الـ Secrets.")
     tg_ok = send_to_telegram(clip, extra=yt_url or yt_note)
 
     if yt_url or tg_ok:
         mark_clip_done(conn, clip["surah"], clip["start"], clip["end"], reciter_key, clip["duration"])
-        print("[✓] تم تسجيل المقطع كمنتهٍ." + ("" if yt_url else " (اتبعت على تليجرام بس)"))
+        print("[✓] تم تسجيل المقطع كمنتهٍ.")
         return 0
-    print("[!] لا يوتيوب ولا تليجرام اشتغلوا، لن يتم تسجيل المقطع (سيُعاد المحاولة في التشغيل القادم).")
+    print("[!] الإرسال فشل، لن يتم تسجيل المقطع (سيُعاد المحاولة في التشغيل القادم).")
     return 1
 
 
