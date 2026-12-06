@@ -1103,23 +1103,15 @@ def generate_video(conn, surah_num, reciter_key, bg_video=None):
 
     out_file, duration = build_video(surah_num, reciter_key, reciter["name"], surah_name, verses,
                                      timestamps, audio_url, start_ayah, end_ayah, bg_video)
-    base_title = f"سورة {surah_name} (الآيات {start_ayah}-{end_ayah}) | القارئ {reciter['name']}"
-    if BG_MODE == "black":
-        tags = ["#قرآن_كريم", "#شاشة_سوداء", "#قرآن", "#shorts", "#blackscreen", "#black_screen",
-                "#القرآن_الكريم", "#تلاوة_خاشعة", "#قرآن_بدون_موسيقى"]
-    else:
-        tags = ["#قرآن_كريم", "#قرآن", "#shorts", "#القرآن_الكريم", "#تلاوة_خاشعة"]
-    title = base_title
-    for t in tags:                                   # العنوان ≤ 100 حرف
-        if len(title) + 1 + len(t) <= 100:
-            title += " " + t
+    ayat = (f"الآية {start_ayah}" if start_ayah == end_ayah else f"الآيات {start_ayah}-{end_ayah}")
+    base_title = f"سورة {surah_name} ({ayat}) | القارئ {reciter['name']}"
+    tags = ["#قرآن_كريم", "#شاشة_سوداء"]
+    title = base_title + " " + " ".join(tags)
     return {"path": out_file, "title": title, "base_title": base_title, "hashtags": " ".join(tags),
-            "surah": surah_num, "start": start_ayah, "end": end_ayah, "duration": duration,
-            "reciter": reciter["name"]}
+            "surah": surah_num, "surah_name": surah_name, "start": start_ayah, "end": end_ayah,
+            "ayat": ayat, "duration": duration, "reciter": reciter["name"]}
 
 
-# ----------------------------------------------------------------------------
-# 8. التسليم: Telegram / GitHub / Make (بدون تغيير)
 # ----------------------------------------------------------------------------
 def telegram_copy(clip):
     """لو الفيديو أكبر من حد تليجرام بنعمل نسخة مضغوطة له (يوتيوب بياخد النسخة الأصلية)."""
@@ -1145,7 +1137,17 @@ def send_to_telegram(clip, extra=""):
         if os.path.getsize(path) > 50 * 1024 * 1024:
             print("[!] الفيديو أكبر من 50MB (حد تليجرام للبوتات)، تم التخطي.")
             return False
-        caption = (clip["base_title"] + "\n" + clip["hashtags"] + (f"\n{extra}" if extra else ""))[:1024]
+        ar = lambda v: str(v).translate(ARABIC_DIGITS)
+        ayat = clip["ayat"].translate(ARABIC_DIGITS)
+        mins, secs = divmod(int(round(clip["duration"])), 60)
+        lines = [f"📖 سورة {clip['surah_name']}",
+                 f"🔹 {ayat}",
+                 f"🎙 القارئ: {clip['reciter']}",
+                 f"⏱ {ar(mins)}:{ar(str(secs).zfill(2))}"]
+        if extra:
+            lines += ["", extra]
+        lines += ["", clip["hashtags"]]
+        caption = "\n".join(lines)[:1024]
         with open(path, "rb") as f:
             res = requests.post(
                 f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendVideo",
